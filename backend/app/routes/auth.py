@@ -26,6 +26,7 @@ from app.schemas.user import (
     UserResponse,
     UserSignup,
 )
+from app.services.diet import normalize_allergens
 
 router = APIRouter(
     prefix="/auth",
@@ -71,14 +72,16 @@ def signup(data: UserSignup, db: Session = Depends(get_db)):
         raise HTTPException(status_code=409, detail="Email already registered")
 
     user = User(
-        name=data.name,
+        name=data.name.strip(),
         email=normalized_email,
         password_hash=hash_password(data.password),
-        city=data.city,
+        city=data.city.strip(),
         diet=data.diet,
-        allergens=data.allergens,
+        allergens=normalize_allergens(data.allergens),
         default_budget=data.default_budget,
-        delivery_address=data.delivery_address,
+        delivery_address=data.delivery_address.strip(),
+        delivery_lat=data.delivery_lat,
+        delivery_lng=data.delivery_lng,
         created_at=datetime.now(timezone.utc),
     )
 
@@ -119,11 +122,11 @@ def update_profile(
         raise HTTPException(status_code=400, detail="Provide at least one profile field to update")
 
     if "allergens" in values:
-        values["allergens"] = sorted({
-            allergen.strip().lower()
-            for allergen in values["allergens"]
-            if allergen and allergen.strip()
-        })
+        values["allergens"] = normalize_allergens(values["allergens"])
+
+    for field in ("name", "city", "delivery_address"):
+        if field in values and isinstance(values[field], str):
+            values[field] = values[field].strip()
 
     for field, value in values.items():
         setattr(current_user, field, value)

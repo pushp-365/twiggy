@@ -1,10 +1,10 @@
-
 # =========================
 # Web Backend
 # =========================
 fastapi
 uvicorn[standard]
 python-multipart
+itsdangerous
 
 # =========================
 # Database
@@ -25,16 +25,13 @@ python-dotenv
 # =========================
 python-jose[cryptography]
 passlib[bcrypt]
+bcrypt
+authlib
 
 # =========================
-# MCP Server
+# MCP Server (Streamable HTTP + stdio)
 # =========================
 mcp
-
-# =========================
-# AI Agent
-# =========================
-google-genai
 
 # =========================
 # HTTP & Async

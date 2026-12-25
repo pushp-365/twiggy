@@ -1,92 +1,901 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { ChefHat, Send, Sparkles, Star, Utensils, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Clock,
+  Flame,
+  MapPin,
+  Sparkles,
+  Star,
+  Utensils,
+  X,
+} from "lucide-react";
 import api, { clearAuthToken, getAuthToken } from "./services/api";
 import Sidebar from "./components/Sidebar";
 import Header from "./components/Header";
 import RestaurantCard from "./components/RestaurantCard";
 import CartPanel from "./components/CartPanel";
 import Auth from "./components/Auth";
+import GenieChat from "./components/GenieChat";
+import OrdersView, {
+  ACTIVE_STATUSES,
+  ActiveOrderBanner,
+} from "./components/OrdersView";
+import SettingsView from "./components/SettingsView";
+import DeliveryMapPicker from "./components/DeliveryMapPicker";
+import {
+  CUISINE_CARDS,
+  HERO_IMAGE,
+  getCuisineImage,
+  getDishImage,
+} from "./utils/foodImages";
 import "./App.css";
 
-const messageFor = (error, fallback) => error.response?.data?.detail || error.message || fallback;
-const dietLabels = { veg: "Vegetarian", eggetarian: "Eggetarian", nonveg: "Non-vegetarian", jain: "Jain" };
+const messageFor = (error, fallback) =>
+  error.response?.data?.detail || error.message || fallback;
+
+const dietLabels = {
+  veg: "Vegetarian",
+  eggetarian: "Eggetarian",
+  nonveg: "Non-vegetarian",
+  jain: "Jain",
+};
 
 function Notice({ notice, onClose }) {
   if (!notice) return null;
-  return <div className={`notice ${notice.kind === "error" ? "error-notice" : "success-notice"}`}>{notice.text}<button onClick={onClose} aria-label="Dismiss notification">×</button></div>;
+  return (
+    <div
+      className={`notice ${notice.kind === "error" ? "error-notice" : "success-notice"}`}
+    >
+      <span>{notice.text}</span>
+      <button type="button" onClick={onClose} aria-label="Dismiss notification">
+        ×
+      </button>
+    </div>
+  );
 }
 
-function DishCard({ dish, onAdd, busy }) {
-  const type = dish.veg_type === "veg" ? "Veg" : dish.veg_type === "egg" ? "Egg" : "Non-veg";
-  return <article className="dish-card">
-    <div>
-      <div className="dish-title"><h3>{dish.name}</h3><span className={`food-type ${dish.veg_type}`}>{type}</span>{dish.jain_friendly && <span className="jain-badge">Jain</span>}</div>
-      <p><Star size={12} /> {dish.rating ?? "New"} · Spice {dish.spice_level}/5 · {dish.prep_minutes} min prep</p>
-      {dish.allergens?.length > 0 && <small>Contains: {dish.allergens.join(", ")}</small>}
-      <strong>₹{dish.price}</strong>
-    </div>
-    <button onClick={() => onAdd(dish)} disabled={busy}>Add +</button>
-  </article>;
+function FoodMark({ vegType }) {
+  return (
+    <span
+      className={`fssai-mark ${vegType}`}
+      title={vegType === "veg" ? "Vegetarian" : vegType === "egg" ? "Contains egg" : "Non-vegetarian"}
+    >
+      <span className="fssai-dot" />
+    </span>
+  );
+}
+
+function SpiceFlames({ level = 0 }) {
+  const count = Math.max(0, Math.min(5, Number(level) || 0));
+  if (count === 0) return <span className="mild-label">No spice</span>;
+  return (
+    <span className="spice-flames" title={`Spice level ${count} of 5`}>
+      {Array.from({ length: count }).map((_, i) => (
+        <Flame key={i} size={11} fill="currentColor" />
+      ))}
+    </span>
+  );
+}
+
+function DishCard({ dish, cuisine, onAdd, busy }) {
+  const thumb = getDishImage(dish.name, cuisine);
+  return (
+    <article className="dish-card-v2">
+      <div className="dish-thumb-wrap">
+        <img src={thumb} alt={dish.name} className="dish-thumb" loading="lazy" />
+        {dish.jain_friendly && <span className="dish-jain-corner">Jain</span>}
+      </div>
+
+      <div className="dish-info-col">
+        <div className="dish-title">
+          <FoodMark vegType={dish.veg_type} />
+          <h3>{dish.name}</h3>
+        </div>
+        <div className="dish-meta-row">
+          <span className="rating-inline">
+            <Star size={12} fill="currentColor" /> {dish.rating ?? "New"}
+          </span>
+          <SpiceFlames level={dish.spice_level} />
+          <span>
+            <Clock size={11} />{" "}
+            {dish.delivery_eta?.estimated_delivery_minutes != null
+              ? `${dish.delivery_eta.estimated_delivery_minutes} min`
+              : `${dish.prep_minutes} min prep`}
+          </span>
+        </div>
+        {dish.allergens?.length > 0 && (
+          <small className="dish-allergens">
+            Contains: {dish.allergens.join(", ")}
+          </small>
+        )}
+        <div className="dish-bottom-row">
+          <strong className="dish-price">₹{dish.price}</strong>
+          <button type="button" className="add-dish-btn" onClick={() => onAdd(dish)} disabled={busy}>
+            {busy ? "Adding…" : "ADD +"}
+          </button>
+        </div>
+      </div>
+    </article>
+  );
 }
 
 function Filters({ filters, setFilters, profile }) {
-  const update = (name, value) => setFilters((previous) => ({ ...previous, [name]: value }));
-  return <section className="filters" aria-label="Restaurant filters">
-    <input value={filters.cuisine} onChange={(e) => update("cuisine", e.target.value)} placeholder="Cuisine" />
-    <input value={filters.city} onChange={(e) => update("city", e.target.value)} placeholder={profile?.city || "City"} />
-    <select value={filters.min_rating} onChange={(e) => update("min_rating", e.target.value)}><option value="">Any rating</option><option value="4">4.0+</option><option value="4.5">4.5+</option></select>
-    <select value={filters.price_band} onChange={(e) => update("price_band", e.target.value)}><option value="">Any price</option><option value="1">₹</option><option value="2">₹₹</option><option value="3">₹₹₹</option><option value="4">₹₹₹₹</option></select>
-  </section>;
-}
-
-function OrdersPage({ orders, loading, onRefresh, heading = "My orders" }) {
-  return <section className="page-section"><div className="section-heading"><div><span className="eyebrow">ORDER HISTORY</span><h2>{heading}</h2></div><button className="secondary-button" onClick={onRefresh}>Refresh</button></div>
-    {loading ? <p>Loading your orders…</p> : orders.length === 0 ? <div className="empty-state"><ChefHat size={30}/><h3>No orders yet</h3><p>Your placed orders will appear here.</p><Link className="primary-link" to="/restaurants">Browse restaurants</Link></div> : <div className="order-list">{orders.map((order) => <article className="order-card" key={order.order_id}><div className="order-top"><div><strong>Order #{order.order_id}</strong><p>{new Date(order.created_at).toLocaleString()}</p></div><span className={`status ${order.status.toLowerCase()}`}>{order.status.replaceAll("_", " ")}</span></div><p>{order.items.map((item) => `${item.quantity}× ${item.dish_name}`).join(", ")}</p><p className="muted">{order.delivery_address}</p><strong>₹{order.total_amount}</strong>{order.accepted_at && <small>Accepted {new Date(order.accepted_at).toLocaleTimeString()}</small>}</article>)}</div>}</section>;
-}
-
-function SettingsPage({ profile, onSave, saving, onLogout }) {
-  const [form, setForm] = useState(null);
-  useEffect(() => setForm(profile ? { ...profile, allergens: (profile.allergens || []).join(", ") } : null), [profile]);
-  if (!form) return <p>Loading profile…</p>;
-  const change = (key, value) => setForm((old) => ({ ...old, [key]: value }));
-  const submit = (event) => { event.preventDefault(); onSave({ name: form.name, city: form.city, delivery_address: form.delivery_address, diet: form.diet, allergens: form.allergens.split(",").map((item) => item.trim()).filter(Boolean), default_budget: Number(form.default_budget) }); };
-  return <section className="page-section settings-page"><div className="section-heading"><div><span className="eyebrow">YOUR PROFILE</span><h2>Settings</h2></div></div><form className="settings-form" onSubmit={submit}>
-    <label>Name<input required minLength="2" value={form.name} onChange={(e) => change("name", e.target.value)} /></label><label>Email<input value={form.email} disabled /></label>
-    <label>City<input required value={form.city} onChange={(e) => change("city", e.target.value)} /></label><label>Delivery address<input required minLength="3" value={form.delivery_address || ""} onChange={(e) => change("delivery_address", e.target.value)} /></label>
-    <label>Dietary preference<select value={form.diet} onChange={(e) => change("diet", e.target.value)}>{Object.entries(dietLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>Allergen exclusions <small>Comma separated</small><input value={form.allergens} onChange={(e) => change("allergens", e.target.value)} placeholder="e.g. peanuts, dairy" /></label>
-    <label>Default budget (₹)<input type="number" min="1" value={form.default_budget} onChange={(e) => change("default_budget", e.target.value)} /></label><div className="form-actions"><button className="checkout-button" disabled={saving}>{saving ? "Saving…" : "Save changes"}</button><button type="button" className="text-button danger" onClick={onLogout}>Log out</button></div>
-  </form></section>;
+  const update = (name, value) =>
+    setFilters((previous) => ({ ...previous, [name]: value }));
+  const hasActive = Object.values(filters).some(Boolean);
+  return (
+    <section className="filters" aria-label="Restaurant filters">
+      <select
+        value={filters.cuisine}
+        onChange={(e) => update("cuisine", e.target.value)}
+      >
+        <option value="">All cuisines</option>
+        {CUISINE_CARDS.map((c) => (
+          <option key={c.name} value={c.name}>
+            {c.name}
+          </option>
+        ))}
+      </select>
+      <input
+        value={filters.city}
+        onChange={(e) => update("city", e.target.value)}
+        placeholder={profile?.city || "City"}
+      />
+      <select
+        value={filters.min_rating}
+        onChange={(e) => update("min_rating", e.target.value)}
+      >
+        <option value="">Any rating</option>
+        <option value="3.5">3.5+</option>
+        <option value="4">4.0+</option>
+        <option value="4.5">4.5+</option>
+      </select>
+      <select
+        value={filters.max_price}
+        onChange={(e) => update("max_price", e.target.value)}
+      >
+        <option value="">Any price</option>
+        <option value="200">Under ₹200</option>
+        <option value="300">Under ₹300</option>
+        <option value="500">Under ₹500</option>
+      </select>
+      <select
+        value={filters.max_eta}
+        onChange={(e) => update("max_eta", e.target.value)}
+      >
+        <option value="">Any ETA</option>
+        <option value="25">≤ 25 min</option>
+        <option value="30">≤ 30 min</option>
+        <option value="45">≤ 45 min</option>
+      </select>
+      {hasActive && (
+        <button
+          type="button"
+          className="clear-filters-btn"
+          onClick={() =>
+            setFilters({
+              cuisine: "",
+              city: "",
+              min_rating: "",
+              max_price: "",
+              max_eta: "",
+              price_band: "",
+            })
+          }
+        >
+          Clear
+        </button>
+      )}
+    </section>
+  );
 }
 
 export default function App() {
-  const [token, setToken] = useState(getAuthToken()); const [profile, setProfile] = useState(null); const [restaurants, setRestaurants] = useState([]); const [cart, setCart] = useState(null); const [orders, setOrders] = useState([]); const [menu, setMenu] = useState([]); const [menuRestaurant, setMenuRestaurant] = useState(null); const [search, setSearch] = useState(""); const [genieQuery, setGenieQuery] = useState(""); const [recommendations, setRecommendations] = useState([]); const [genieMessage, setGenieMessage] = useState(""); const [genieState, setGenieState] = useState(null); const [geniePreview, setGeniePreview] = useState(null); const [genieBusy, setGenieBusy] = useState(false); const [filters, setFilters] = useState({ cuisine: "", city: "", min_rating: "", price_band: "" }); const [notice, setNotice] = useState(null); const [loading, setLoading] = useState(false); const [ordersLoading, setOrdersLoading] = useState(false); const [saving, setSaving] = useState(false); const [busyDish, setBusyDish] = useState(""); const [preview, setPreview] = useState(null); const [placing, setPlacing] = useState(false);
-  const navigate = useNavigate(); const location = useLocation(); const restaurantId = location.pathname.match(/^\/restaurants\/([^/]+)$/)?.[1]; const flash = (text, kind = "success") => setNotice({ text, kind });
-  const loadCart = useCallback(async () => { const response = await api.get("/cart/"); setCart(response.data); }, []);
-  const loadOrders = useCallback(async () => { setOrdersLoading(true); try { const response = await api.get("/orders"); setOrders(response.data); } catch (error) { flash(messageFor(error, "Could not load orders."), "error"); } finally { setOrdersLoading(false); } }, []);
-  const loadRestaurants = useCallback(async () => { setLoading(true); try { const params = { search: search || undefined, cuisine: filters.cuisine || undefined, city: filters.city || undefined, min_rating: filters.min_rating || undefined, price_band: filters.price_band || undefined, is_open: true }; const response = await api.get("/restaurants", { params }); setRestaurants(response.data); } catch (error) { flash(messageFor(error, "Could not load restaurants."), "error"); } finally { setLoading(false); } }, [search, filters]);
-  useEffect(() => { if (!token) return; Promise.all([api.get("/auth/me"), loadCart()]).then(([me]) => setProfile(me.data)).catch((error) => flash(messageFor(error, "Could not load your account."), "error")); }, [token, loadCart]);
-  useEffect(() => { if (token && profile) loadRestaurants(); }, [token, profile, loadRestaurants]);
-  useEffect(() => { if (!token || !restaurantId) { setMenu([]); setMenuRestaurant(null); return; } api.get(`/restaurants/${restaurantId}/menu`).then((response) => { setMenu(response.data.menu); setMenuRestaurant(response.data.restaurant); }).catch((error) => flash(messageFor(error, "Could not load this menu."), "error")); }, [token, restaurantId]);
-  useEffect(() => { if (!token || !location.pathname.startsWith("/orders")) return; loadOrders(); const timer = setInterval(loadOrders, 10000); return () => clearInterval(timer); }, [token, location.pathname, loadOrders]);
-  useEffect(() => { const expired = () => { setToken(null); setProfile(null); flash("Your session expired. Please sign in again.", "error"); }; window.addEventListener("twiggy:auth-expired", expired); return () => window.removeEventListener("twiggy:auth-expired", expired); }, []);
-  const addToCart = async (dish) => { setBusyDish(dish.id); try { await api.post("/cart/add", { dish_id: dish.id, quantity: 1 }); await loadCart(); flash(`${dish.name} added to your cart.`); } catch (error) { flash(messageFor(error, "Could not add this dish."), "error"); } finally { setBusyDish(""); } };
-  const updateCart = async (dishId, quantity) => { try { await api.patch(`/cart/update/${dishId}`, { quantity }); await loadCart(); } catch (error) { flash(messageFor(error, "Could not update your cart."), "error"); } };
-  const removeFromCart = async (dishId) => { try { await api.delete(`/cart/remove/${dishId}`); await loadCart(); } catch (error) { flash(messageFor(error, "Could not remove this item."), "error"); } };
-  const clearCart = async () => { if (!window.confirm("Clear every item from your cart?")) return; try { await api.delete("/cart/clear"); await loadCart(); flash("Cart cleared."); } catch (error) { flash(messageFor(error, "Could not clear the cart."), "error"); } };
-  const previewOrder = async () => { try { const response = await api.post("/orders/preview"); setPreview(response.data); } catch (error) { flash(messageFor(error, "Could not preview your order."), "error"); } };
-  const placeOrder = async () => { if (!preview?.confirmation_id) return; setPlacing(true); try { const response = await api.post("/orders/place", { confirmation_id: preview.confirmation_id }); setPreview(null); await Promise.all([loadCart(), loadOrders()]); flash(`Order #${response.data.order_id} placed successfully.`); navigate("/orders"); } catch (error) { flash(messageFor(error, "Could not place your order."), "error"); } finally { setPlacing(false); } };
-  const saveProfile = async (changes) => { setSaving(true); try { const response = await api.patch("/auth/me", changes); setProfile(response.data); await Promise.all([loadCart(), loadRestaurants()]); flash("Profile saved. Menus and recommendations now respect your preferences."); } catch (error) { flash(messageFor(error, "Could not save your profile."), "error"); } finally { setSaving(false); } };
-  const askGenie = async (event, message = genieQuery) => { event?.preventDefault(); if (!message.trim()) return; setGenieBusy(true); try { const response = await api.post("/genie/chat", { message, state: genieState }); setRecommendations(response.data.recommendations || []); setGenieMessage(response.data.message || ""); setGenieState(response.data.state || null); setGeniePreview(response.data.preview || null); if (response.data.order) { await Promise.all([loadCart(), loadOrders()]); flash(response.data.message); } setGenieQuery(""); } catch (error) { flash(messageFor(error, "Genie could not respond."), "error"); } finally { setGenieBusy(false); } };
-  const logout = () => { clearAuthToken(); setToken(null); setProfile(null); navigate("/"); }; const page = useMemo(() => location.pathname.split("/")[1] || "overview", [location.pathname]);
-  if (!token) return <Auth onLogin={setToken} />; const showRestaurants = page === "restaurants" && !restaurantId;
-  return <div className="app-layout"><Sidebar profile={profile} /><main className="main-content"><Header profile={profile} search={search} onSearch={setSearch} /><Notice notice={notice} onClose={() => setNotice(null)} />
-    {page === "overview" && <><section className="welcome-section"><span className="eyebrow"><Sparkles size={15}/> YOUR PERSONAL FOOD ASSISTANT</span><h1>Good food. <span>Good mood.</span></h1><p>Showing dishes that suit your {dietLabels[profile?.diet]?.toLowerCase() || "food"} preference.</p></section><section className="genie-banner"><div className="genie-icon"><Sparkles size={25}/></div><div className="genie-copy"><span>MEET YOUR GENIE</span><h2>What are you craving today?</h2><p>Get recommendations that respect your diet and allergens.</p></div><Link className="primary-link" to="/genie">Ask Genie</Link></section><section className="restaurants-section"><div className="section-heading"><div><span className="eyebrow">DISCOVER</span><h2>Restaurants near you</h2></div><Link to="/restaurants">View all</Link></div>{loading ? <p>Loading restaurants…</p> : <div className="restaurant-grid">{restaurants.slice(0, 6).map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} onClick={() => navigate(`/restaurants/${restaurant.id}`)} />)}</div>}</section></>}
-    {showRestaurants && <section className="page-section"><div className="section-heading"><div><span className="eyebrow">DISCOVER</span><h2>Restaurants</h2></div><span className="restaurant-count">{restaurants.length} matches</span></div><Filters filters={filters} setFilters={setFilters} profile={profile}/>{loading ? <p>Loading restaurants…</p> : restaurants.length ? <div className="restaurant-grid">{restaurants.map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} onClick={() => navigate(`/restaurants/${restaurant.id}`)} />)}</div> : <div className="empty-state"><h3>No restaurants match these filters</h3><p>Try broadening your cuisine, city, or rating filters.</p></div>}</section>}
-    {restaurantId && <section className="menu-section"><div className="section-heading"><div><span className="eyebrow">MENU</span><h2>{menuRestaurant?.name || "Restaurant menu"}</h2><p className="muted">Only dishes matching your dietary and allergen settings are shown.</p></div><button className="secondary-button" onClick={() => navigate("/restaurants")}>Back to restaurants</button></div>{!menuRestaurant ? <p>Loading menu…</p> : menu.length ? <div className="dish-grid">{menu.map((dish) => <DishCard key={dish.id} dish={dish} onAdd={addToCart} busy={busyDish === dish.id}/>)}</div> : <div className="empty-state"><h3>No suitable dishes</h3><p>Update your dietary settings to see other menu options.</p></div>}</section>}
-    {page === "genie" && <section className="page-section"><span className="eyebrow">GENIE AI</span><h2>Natural-language ordering</h2><p className="muted">Genie uses Groq or Gemini and only receives open dishes that already satisfy your diet and allergen exclusions.</p><form className="genie-form" onSubmit={askGenie}><input value={genieQuery} onChange={(event) => setGenieQuery(event.target.value)} placeholder="Try ‘two mild paneer dishes’ or ‘swap it for less spicy’"/><button className="checkout-button" disabled={genieBusy}><Send size={16}/> {genieBusy ? "Thinking…" : "Ask Genie"}</button></form>{genieMessage && <p className="genie-answer">{genieMessage}</p>}{geniePreview && <div className="genie-preview"><strong>Cart preview · {geniePreview.restaurant_name}</strong>{geniePreview.items.map((item) => <span key={item.dish_id}>{item.quantity}× {item.dish_name} — ₹{item.subtotal}</span>)}<span>Total ₹{geniePreview.subtotal} · ETA {geniePreview.estimated_delivery_minutes} min</span>{genieState?.stage !== "complete" && <button className="checkout-button" onClick={() => askGenie(null, "yes")} disabled={genieBusy}>Yes, continue</button>}</div>}{recommendations.length > 0 && <div className="dish-grid">{recommendations.map((dish) => <DishCard key={dish.dish_id} busy={busyDish === dish.dish_id} dish={{ ...dish, id: dish.dish_id, name: dish.dish_name }} onAdd={addToCart}/>)}</div>}</section>}
-    {page === "orders" && <OrdersPage orders={orders} loading={ordersLoading} onRefresh={loadOrders}/>} {page === "activity" && <OrdersPage heading="Recent activity" orders={orders.slice(0, 5)} loading={ordersLoading} onRefresh={loadOrders}/>} {page === "settings" && <SettingsPage profile={profile} onSave={saveProfile} saving={saving} onLogout={logout}/>} {!["overview", "restaurants", "genie", "orders", "activity", "settings"].includes(page) && <div className="empty-state"><h3>Page not found</h3><Link to="/">Return home</Link></div>}
-    <footer><Utensils size={15}/> Twiggy Genie · Powered by food and AI</footer></main><CartPanel cart={cart} onUpdate={updateCart} onRemove={removeFromCart} onClear={clearCart} onCheckout={previewOrder}/>
-    {preview && <div className="modal-backdrop" role="presentation"><section className="modal" role="dialog" aria-modal="true" aria-label="Confirm your order"><button className="modal-close" onClick={() => setPreview(null)} aria-label="Close preview"><X size={18}/></button><span className="eyebrow">ORDER PREVIEW</span><h2>Review before ordering</h2><p><strong>{preview.restaurant_name}</strong> · {preview.delivery_address}</p><div className="preview-items">{preview.items.map((item) => <div key={item.dish_id}><span>{item.quantity}× {item.dish_name}</span><strong>₹{item.subtotal}</strong></div>)}</div><div className="eta-grid"><span>Preparation <strong>{preview.preparation_minutes} min</strong></span><span>Travel <strong>{preview.travel_minutes} min</strong></span><span>Delivery ETA <strong>{preview.estimated_delivery_minutes} min</strong></span></div><div className="cart-total"><span>Subtotal</span><strong>₹{preview.subtotal}</strong></div><button className="checkout-button" onClick={placeOrder} disabled={placing}>{placing ? "Placing order…" : "Confirm and place order"}</button></section></div>}
-  </div>;
+  const [token, setToken] = useState(getAuthToken());
+  const [profile, setProfile] = useState(null);
+  const [restaurants, setRestaurants] = useState([]);
+  const [cart, setCart] = useState(null);
+  const [orders, setOrders] = useState([]);
+  const [menu, setMenu] = useState([]);
+  const [menuRestaurant, setMenuRestaurant] = useState(null);
+  const [menuSearch, setMenuSearch] = useState("");
+  const [search, setSearch] = useState("");
+  const [filters, setFilters] = useState({
+    cuisine: "",
+    city: "",
+    min_rating: "",
+    max_price: "",
+    max_eta: "",
+    price_band: "",
+  });
+  const [notice, setNotice] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [cancellingId, setCancellingId] = useState(null);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [busyDish, setBusyDish] = useState("");
+  const [cartOpen, setCartOpen] = useState(false);
+  const [mapPickerOpen, setMapPickerOpen] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const [hvConfirmed, setHvConfirmed] = useState(false);
+  const [placing, setPlacing] = useState(false);
+
+  const navigate = useNavigate();
+  const location = useLocation();
+  const restaurantId = location.pathname.match(/^\/restaurants\/([^/]+)$/)?.[1];
+
+  const flash = useCallback((text, kind = "success") => setNotice({ text, kind }), []);
+
+  const loadCart = useCallback(async () => {
+    const response = await api.get("/cart/");
+    setCart(response.data);
+  }, []);
+
+  const loadOrders = useCallback(async () => {
+    setOrdersLoading(true);
+    try {
+      const response = await api.get("/orders");
+      setOrders(response.data);
+    } catch (error) {
+      flash(messageFor(error, "Could not load orders."), "error");
+    } finally {
+      setOrdersLoading(false);
+    }
+  }, [flash]);
+
+  const loadRestaurants = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = {
+        search: search || undefined,
+        cuisine: filters.cuisine || undefined,
+        city: filters.city || undefined,
+        min_rating: filters.min_rating || undefined,
+        max_price: filters.max_price || undefined,
+        max_eta: filters.max_eta || undefined,
+        price_band: filters.price_band || undefined,
+        is_open: true,
+      };
+      const response = await api.get("/restaurants", { params });
+      setRestaurants(response.data);
+    } catch (error) {
+      flash(messageFor(error, "Could not load restaurants."), "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [search, filters, flash]);
+
+  useEffect(() => {
+    if (!token) return;
+    Promise.all([api.get("/auth/me"), loadCart(), loadOrders()])
+      .then(([me]) => setProfile(me.data))
+      .catch((error) => flash(messageFor(error, "Could not load your account."), "error"));
+  }, [token, loadCart, loadOrders, flash]);
+
+  useEffect(() => {
+    if (token && profile) loadRestaurants();
+  }, [token, profile, loadRestaurants]);
+
+  useEffect(() => {
+    if (!token || !restaurantId) {
+      setMenu([]);
+      setMenuRestaurant(null);
+      return;
+    }
+    api
+      .get(`/restaurants/${restaurantId}/menu`, {
+        params: { search: menuSearch || undefined },
+      })
+      .then((response) => {
+        setMenu(response.data.menu);
+        setMenuRestaurant(response.data.restaurant);
+      })
+      .catch((error) => flash(messageFor(error, "Could not load this menu."), "error"));
+  }, [token, restaurantId, menuSearch, flash]);
+
+  // Auto-poll live orders whenever on Orders/Activity OR while an active order exists!
+  const hasActiveOrder = useMemo(
+    () => orders.some((o) => ACTIVE_STATUSES.has(o.status)),
+    [orders]
+  );
+  const latestActiveOrder = useMemo(
+    () => orders.find((o) => ACTIVE_STATUSES.has(o.status)) || null,
+    [orders]
+  );
+
+  useEffect(() => {
+    if (!token) return;
+    const onOrdersPage =
+      location.pathname.startsWith("/orders") ||
+      location.pathname.startsWith("/activity");
+    if (!onOrdersPage && !hasActiveOrder) return;
+    const timer = setInterval(loadOrders, 4500);
+    return () => clearInterval(timer);
+  }, [token, location.pathname, hasActiveOrder, loadOrders]);
+
+  useEffect(() => {
+    const expired = () => {
+      setToken(null);
+      setProfile(null);
+      flash("Your session expired. Please sign in again.", "error");
+    };
+    window.addEventListener("twiggy:auth-expired", expired);
+    return () => window.removeEventListener("twiggy:auth-expired", expired);
+  }, [flash]);
+
+  const addToCart = async (dish) => {
+    setBusyDish(dish.id);
+    try {
+      const response = await api.post("/cart/add", { dish_id: dish.id, quantity: 1 });
+      setCart(response.data.cart);
+      flash(`${dish.name} added to your cart.`);
+    } catch (error) {
+      flash(messageFor(error, "Could not add this dish."), "error");
+    } finally {
+      setBusyDish("");
+    }
+  };
+
+  const updateCart = async (dishId, quantity) => {
+    try {
+      const response = await api.patch(`/cart/update/${dishId}`, { quantity });
+      setCart(response.data.cart);
+    } catch (error) {
+      flash(messageFor(error, "Could not update your cart."), "error");
+    }
+  };
+
+  const removeFromCart = async (dishId) => {
+    try {
+      const response = await api.delete(`/cart/remove/${dishId}`);
+      setCart(response.data.cart);
+    } catch (error) {
+      flash(messageFor(error, "Could not remove this item."), "error");
+    }
+  };
+
+  const clearCart = async () => {
+    if (!window.confirm("Clear every item from your cart?")) return;
+    try {
+      const response = await api.delete("/cart/clear");
+      setCart(response.data.cart);
+      flash("Cart cleared.");
+    } catch (error) {
+      flash(messageFor(error, "Could not clear the cart."), "error");
+    }
+  };
+
+  const previewOrder = async () => {
+    try {
+      const response = await api.post("/orders/preview");
+      setPreview(response.data);
+      setHvConfirmed(false);
+    } catch (error) {
+      flash(messageFor(error, "Could not preview your order."), "error");
+    }
+  };
+
+  const placeOrder = async () => {
+    if (!preview?.confirmation_id) return;
+    if (preview.high_value_confirmation_required && !hvConfirmed) {
+      flash("Please tick the high-value confirmation box first.", "error");
+      return;
+    }
+    setPlacing(true);
+    try {
+      const response = await api.post("/orders/place", {
+        confirmation_id: preview.confirmation_id,
+        confirm_high_value: hvConfirmed,
+      });
+      setPreview(null);
+      setHvConfirmed(false);
+      await Promise.all([loadCart(), loadOrders()]);
+      flash(`Order #${response.data.order_id} placed! Watch live tracking below.`);
+      navigate("/orders");
+    } catch (error) {
+      flash(messageFor(error, "Could not place your order."), "error");
+    } finally {
+      setPlacing(false);
+    }
+  };
+
+  const cancelOrder = async (orderId) => {
+    if (!window.confirm(`Cancel Order #${orderId}?`)) return;
+    setCancellingId(orderId);
+    try {
+      await api.post(`/orders/${orderId}/cancel`);
+      await loadOrders();
+      flash(`Order #${orderId} cancelled.`);
+    } catch (error) {
+      flash(messageFor(error, "Could not cancel this order."), "error");
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
+  const clearOrderHistory = async () => {
+    const pastCount = orders.filter((o) => !ACTIVE_STATUSES.has(o.status)).length;
+    if (pastCount === 0) return;
+    if (
+      !window.confirm(
+        `Clear ${pastCount} past order(s) from history? Active orders won't be affected.`
+      )
+    ) {
+      return;
+    }
+    setClearingHistory(true);
+    try {
+      const response = await api.delete("/orders/history");
+      await loadOrders();
+      flash(response.data?.message || "Order history cleared.");
+    } catch (error) {
+      flash(messageFor(error, "Could not clear order history."), "error");
+    } finally {
+      setClearingHistory(false);
+    }
+  };
+
+  const deletePastOrder = async (orderId) => {
+    if (!window.confirm(`Remove Order #${orderId} from your history?`)) return;
+    try {
+      await api.delete(`/orders/${orderId}`);
+      await loadOrders();
+      flash(`Order #${orderId} removed from history.`);
+    } catch (error) {
+      flash(messageFor(error, "Could not remove this order."), "error");
+    }
+  };
+
+  const saveProfile = async (changes, { rethrow = false, successMessage } = {}) => {
+    setSaving(true);
+    try {
+      const response = await api.patch("/auth/me", changes);
+      setProfile(response.data);
+      await Promise.all([loadCart(), loadRestaurants()]);
+      flash(
+        successMessage ||
+          "Profile saved. Menus, ETA, and Genie now respect your updated settings."
+      );
+      return response.data;
+    } catch (error) {
+      flash(messageFor(error, "Could not save your profile."), "error");
+      if (rethrow) throw error;
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleHeaderLocation = async (payload) => {
+    const updates = {
+      delivery_lat: payload.lat,
+      delivery_lng: payload.lng,
+    };
+    if (payload.city) updates.city = payload.city;
+    if (payload.address && !profile?.delivery_address) {
+      updates.delivery_address = payload.address;
+    }
+    const label = payload.city ? ` (${payload.city})` : "";
+    await saveProfile(updates, {
+      rethrow: true,
+      successMessage: `Live location updated in your account${label}. ETAs refreshed.`,
+    });
+  };
+
+  const handleSaveDeliveryLocation = async (payload) => {
+    await saveProfile(payload, {
+      rethrow: true,
+      successMessage: `Delivery location saved: ${payload.city}. ETAs updated.`,
+    });
+  };
+
+  const selectCuisineCard = (cuisineName) => {
+    setFilters((prev) => ({
+      ...prev,
+      cuisine: prev.cuisine === cuisineName ? "" : cuisineName,
+    }));
+    navigate("/restaurants");
+  };
+
+  const logout = () => {
+    clearAuthToken();
+    setToken(null);
+    setProfile(null);
+    setCart(null);
+    setOrders([]);
+    navigate("/");
+  };
+
+  const page = useMemo(() => location.pathname.split("/")[1] || "overview", [location.pathname]);
+
+  if (!token) return <Auth onLogin={setToken} />;
+
+  const showRestaurants = page === "restaurants" && !restaurantId;
+
+  return (
+    <div className="app-layout">
+      <Sidebar profile={profile} onLogout={logout} />
+
+      <main className={`main-content ${page === "genie" ? "genie-mode" : ""}`}>
+        <Header
+          profile={profile}
+          search={search}
+          onSearch={setSearch}
+          onSearchSubmit={() => {
+            if (page !== "restaurants") navigate("/restaurants");
+          }}
+          onLocationDetected={handleHeaderLocation}
+          onLocationError={(msg) => flash(msg, "error")}
+          onOpenMapPicker={() => setMapPickerOpen(true)}
+        />
+        <Notice notice={notice} onClose={() => setNotice(null)} />
+
+        {/* Show live order banner on non-orders pages whenever food is on the way */}
+        {page !== "orders" && page !== "activity" && latestActiveOrder && (
+          <ActiveOrderBanner order={latestActiveOrder} />
+        )}
+
+        {page === "overview" && (
+          <>
+            {/* Editorial Food Hero Banner */}
+            <section className="hero-banner">
+              <img src={HERO_IMAGE} alt="Fresh delicious food spread" className="hero-bg-img" />
+              <div className="hero-scrim" />
+              <div className="hero-content">
+                <span className="hero-eyebrow">
+                  <Sparkles size={13} /> SAFE · PERSONALIZED · FAST
+                </span>
+                <h1>
+                  Good food. <span>Great mood.</span>
+                </h1>
+                <p>
+                  Showing open kitchens matching your{" "}
+                  <strong>{dietLabels[profile?.diet]?.toLowerCase() || "saved"}</strong> diet
+                  {profile?.allergens?.length
+                    ? ` without ${profile.allergens.join(", ")}`
+                    : ""}
+                  .
+                </p>
+                <div className="hero-actions">
+                  <Link className="hero-primary-btn" to="/genie">
+                    <Sparkles size={16} /> Order with Genie AI
+                  </Link>
+                  <Link className="hero-secondary-btn" to="/restaurants">
+                    Browse kitchens
+                  </Link>
+                </div>
+              </div>
+            </section>
+
+            {/* Visual Cuisine Strip */}
+            <section className="cuisine-strip-section">
+              <div className="section-heading">
+                <div>
+                  <span className="eyebrow">WHAT'S ON YOUR MIND?</span>
+                  <h2>Explore by cuisine</h2>
+                </div>
+              </div>
+              <div className="cuisine-scroll-grid">
+                {CUISINE_CARDS.map((c) => (
+                  <button
+                    type="button"
+                    key={c.name}
+                    className={`cuisine-photo-card ${filters.cuisine === c.name ? "active" : ""}`}
+                    onClick={() => selectCuisineCard(c.name)}
+                  >
+                    <div className="cuisine-img-ring">
+                      <img src={c.image} alt={c.name} loading="lazy" />
+                    </div>
+                    <strong>{c.name}</strong>
+                    <small>{c.tagline}</small>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* Top Restaurants */}
+            <section className="restaurants-section">
+              <div className="section-heading">
+                <div>
+                  <span className="eyebrow">POPULAR NEAR {profile?.city?.toUpperCase() || "YOU"}</span>
+                  <h2>Top open restaurants</h2>
+                </div>
+                <Link className="view-all-link" to="/restaurants">
+                  View all ({restaurants.length})
+                </Link>
+              </div>
+              {loading ? (
+                <p className="muted">Loading restaurants…</p>
+              ) : (
+                <div className="restaurant-grid">
+                  {restaurants.slice(0, 6).map((restaurant) => (
+                    <RestaurantCard
+                      key={restaurant.id}
+                      restaurant={restaurant}
+                      onClick={() => navigate(`/restaurants/${restaurant.id}`)}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          </>
+        )}
+
+        {showRestaurants && (
+          <section className="page-section">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">DISCOVER</span>
+                <h2>
+                  {filters.cuisine ? `${filters.cuisine} kitchens` : "All open restaurants"}
+                </h2>
+              </div>
+              <span className="restaurant-count">{restaurants.length} matches</span>
+            </div>
+            <Filters filters={filters} setFilters={setFilters} profile={profile} />
+            {loading ? (
+              <p className="muted">Loading restaurants…</p>
+            ) : restaurants.length ? (
+              <div className="restaurant-grid">
+                {restaurants.map((restaurant) => (
+                  <RestaurantCard
+                    key={restaurant.id}
+                    restaurant={restaurant}
+                    onClick={() => navigate(`/restaurants/${restaurant.id}`)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="empty-state">
+                <h3>No restaurants match these filters</h3>
+                <p>Try clearing a filter or broadening your city/ETA limit.</p>
+              </div>
+            )}
+          </section>
+        )}
+
+        {restaurantId && (
+          <section className="menu-section">
+            <div className="menu-hero">
+              <img
+                src={getCuisineImage(menuRestaurant?.cuisine)}
+                alt={menuRestaurant?.name || "Restaurant"}
+                className="menu-hero-img"
+              />
+              <div className="menu-hero-scrim" />
+              <div className="menu-hero-content">
+                <button
+                  type="button"
+                  className="menu-back-btn"
+                  onClick={() => navigate("/restaurants")}
+                >
+                  ← All restaurants
+                </button>
+                <span className="hero-eyebrow">{menuRestaurant?.cuisine || "SAFE MENU"}</span>
+                <h2>{menuRestaurant?.name || "Loading menu…"}</h2>
+                <div className="menu-hero-meta">
+                  {menuRestaurant?.rating != null && (
+                    <span className="rating-overlay static">
+                      <Star size={12} fill="currentColor" /> {menuRestaurant.rating}
+                    </span>
+                  )}
+                  <span>
+                    <MapPin size={13} /> {menuRestaurant?.city}
+                    {menuRestaurant?.distance_km != null && ` · ${menuRestaurant.distance_km} km`}
+                  </span>
+                  {menuRestaurant?.open_hours && (
+                    <span>
+                      <Clock size={13} /> {menuRestaurant.open_hours}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="menu-search-bar">
+              <input
+                value={menuSearch}
+                onChange={(e) => setMenuSearch(e.target.value)}
+                placeholder="Search dishes in this menu…"
+              />
+              <span className="restaurant-count">{menu.length} safe dishes</span>
+            </div>
+
+            {!menuRestaurant ? (
+              <p className="muted">Loading menu…</p>
+            ) : menu.length ? (
+              <div className="dish-grid-v2">
+                {menu.map((dish) => (
+                  <DishCard
+                    key={dish.id}
+                    dish={dish}
+                    cuisine={menuRestaurant.cuisine}
+                    onAdd={addToCart}
+                    busy={busyDish === dish.id}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="empty-state">
+                <h3>No suitable dishes</h3>
+                <p>Update your dietary or allergen settings to see other options.</p>
+              </div>
+            )}
+          </section>
+        )}
+
+        {page === "genie" && (
+          <GenieChat
+            profile={profile}
+            onCartChange={setCart}
+            onOrderPlaced={(order) => {
+              flash(`Order #${order.order_id} placed! Watch live tracking on My Orders.`);
+              loadOrders();
+            }}
+            onAddDish={addToCart}
+            busyDish={busyDish}
+          />
+        )}
+
+        {page === "orders" && (
+          <OrdersView
+            orders={orders}
+            loading={ordersLoading}
+            onRefresh={loadOrders}
+            onCancel={cancelOrder}
+            onClearHistory={clearOrderHistory}
+            onDeleteOrder={deletePastOrder}
+            clearingHistory={clearingHistory}
+            cancellingId={cancellingId}
+          />
+        )}
+
+        {page === "activity" && (
+          <OrdersView
+            heading="Recent activity"
+            orders={orders.slice(0, 5)}
+            loading={ordersLoading}
+            onRefresh={loadOrders}
+            onCancel={cancelOrder}
+            onClearHistory={clearOrderHistory}
+            onDeleteOrder={deletePastOrder}
+            clearingHistory={clearingHistory}
+            cancellingId={cancellingId}
+          />
+        )}
+
+        {page === "settings" && (
+          <SettingsView
+            profile={profile}
+            onSave={saveProfile}
+            saving={saving}
+            onLogout={logout}
+            onOpenMapPicker={() => setMapPickerOpen(true)}
+          />
+        )}
+
+        {!["overview", "restaurants", "genie", "orders", "activity", "settings"].includes(page) && (
+          <div className="empty-state">
+            <h3>Page not found</h3>
+            <Link className="primary-link" to="/">Return home</Link>
+          </div>
+        )}
+
+        {page !== "genie" && (
+          <footer>
+            <Utensils size={15} /> Twiggy Genie · Fresh food ordering powered by Groq &amp; MCP
+          </footer>
+        )}
+      </main>
+
+      <CartPanel
+        cart={cart}
+        isOpen={cartOpen}
+        onOpen={() => setCartOpen(true)}
+        onClose={() => setCartOpen(false)}
+        onUpdate={updateCart}
+        onRemove={removeFromCart}
+        onClear={clearCart}
+        onCheckout={previewOrder}
+      />
+
+      <DeliveryMapPicker
+        isOpen={mapPickerOpen}
+        onClose={() => setMapPickerOpen(false)}
+        initialLat={profile?.delivery_lat}
+        initialLng={profile?.delivery_lng}
+        initialCity={profile?.city}
+        initialAddress={profile?.delivery_address}
+        onConfirm={handleSaveDeliveryLocation}
+      />
+
+      {preview && (
+        <div className="modal-backdrop" role="presentation">
+          <section
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm your order"
+          >
+            <button
+              type="button"
+              className="modal-close"
+              onClick={() => setPreview(null)}
+              aria-label="Close preview"
+            >
+              <X size={18} />
+            </button>
+            <span className="eyebrow">ORDER PREVIEW</span>
+            <h2>Review before ordering</h2>
+            <p>
+              <strong>{preview.restaurant_name}</strong> · {preview.delivery_address}
+            </p>
+            <div className="preview-items">
+              {preview.items.map((item) => (
+                <div key={item.dish_id}>
+                  <span>
+                    {item.quantity}× {item.dish_name}
+                  </span>
+                  <strong>₹{item.subtotal}</strong>
+                </div>
+              ))}
+            </div>
+            <div className="eta-grid">
+              <span>
+                Preparation <strong>{preview.preparation_minutes} min</strong>
+              </span>
+              <span>
+                Travel{" "}
+                <strong>
+                  {preview.travel_minutes != null
+                    ? `${preview.travel_minutes} min`
+                    : "Enable GPS"}
+                </strong>
+              </span>
+              <span>
+                Delivery ETA{" "}
+                <strong>
+                  {preview.estimated_delivery_minutes != null
+                    ? `${preview.estimated_delivery_minutes} min`
+                    : "Enable GPS"}
+                </strong>
+              </span>
+            </div>
+            {preview.distance_km != null && (
+              <p className="muted">Estimated road distance: {preview.distance_km} km</p>
+            )}
+            <div className="cart-total">
+              <span>Subtotal</span>
+              <strong>₹{preview.subtotal}</strong>
+            </div>
+            {preview.high_value_confirmation_required && (
+              <label className="hv-confirm-box">
+                <input
+                  type="checkbox"
+                  checked={hvConfirmed}
+                  onChange={(e) => setHvConfirmed(e.target.checked)}
+                />
+                <span>
+                  <AlertTriangle size={14} /> I confirm placing this high-value order exceeding ₹2,000 (₹{preview.subtotal}).
+                </span>
+              </label>
+            )}
+            <button
+              type="button"
+              className="checkout-button"
+              onClick={placeOrder}
+              disabled={
+                placing ||
+                (preview.high_value_confirmation_required && !hvConfirmed)
+              }
+            >
+              {placing ? "Placing order…" : "Confirm and place order"}
+            </button>
+          </section>
+        </div>
+      )}
+    </div>
+  );
 }

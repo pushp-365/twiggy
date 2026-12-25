@@ -69,6 +69,8 @@ class User(Base):
     allergens = Column(ARRAY(Text), nullable=False, default=list)
     default_budget = Column(Numeric(10, 2), nullable=False, default=500)
     delivery_address = Column(Text)
+    delivery_lat = Column(Float, nullable=True)
+    delivery_lng = Column(Float, nullable=True)
     created_at = Column(DateTime(timezone=True))
 class Cart(Base):
     __tablename__ = "carts"

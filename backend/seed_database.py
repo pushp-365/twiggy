@@ -1,4 +1,4 @@
-
+import argparse
 import json
 import os
 from pathlib import Path
@@ -6,64 +6,72 @@ from pathlib import Path
 import psycopg
 from dotenv import load_dotenv
 
-# Load database configuration
 load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL")
-
 if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL missing from .env")
 
-# Convert SQLAlchemy URL to standard PostgreSQL URL
-DATABASE_URL = DATABASE_URL.replace(
-    "postgresql+psycopg://",
-    "postgresql://",
-    1
+DATABASE_URL = (
+    DATABASE_URL.replace("postgresql+psycopg://", "postgresql://", 1)
+    .replace("postgres://", "postgresql://", 1)
 )
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 
 
-def load_json(filename):
+def load_json(filename: str):
     path = DATA_DIR / filename
-
     if not path.exists():
         raise FileNotFoundError(f"Missing file: {path}")
-
     with open(path, "r", encoding="utf-8") as file:
         return json.load(file)
 
 
-def seed_database():
-
+def seed_database(force: bool = False):
     restaurants = load_json("restaurants.json")
     dishes = load_json("dishes.json")
 
-    # Validate dataset relationships
     restaurant_ids = {r["id"] for r in restaurants}
     dish_ids = [d["id"] for d in dishes]
 
     if len(restaurant_ids) != len(restaurants):
         raise ValueError("Duplicate restaurant IDs found")
-
     if len(set(dish_ids)) != len(dish_ids):
         raise ValueError("Duplicate dish IDs found")
 
-    orphan_dishes = [
-        d["id"] for d in dishes
-        if d["restaurant_id"] not in restaurant_ids
-    ]
-
+    orphan_dishes = [d["id"] for d in dishes if d["restaurant_id"] not in restaurant_ids]
     if orphan_dishes:
         raise ValueError(f"Unknown restaurant references: {orphan_dishes[:5]}")
 
-    # Connect and insert data in one transaction
     with psycopg.connect(DATABASE_URL) as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM restaurants")
+            existing_restaurants = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM dishes")
+            existing_dishes = cur.fetchone()[0]
+            cur.execute("""
+                SELECT COUNT(*)
+                FROM dishes d
+                LEFT JOIN restaurants r ON d.restaurant_id = r.id
+                WHERE r.id IS NULL
+            """)
+            existing_orphans = cur.fetchone()[0]
+
+            if (
+                not force
+                and existing_restaurants == len(restaurants)
+                and existing_dishes == len(dishes)
+                and existing_orphans == 0
+            ):
+                print(
+                    f"Database already seeded cleanly ({existing_restaurants} restaurants, "
+                    f"{existing_dishes} dishes, 0 orphans). Skipping reseed. Use --force to overwrite."
+                )
+                return
 
             print("Importing restaurants...")
-
             cur.executemany(
                 """
                 INSERT INTO restaurants (
@@ -89,11 +97,10 @@ def seed_database():
                     is_open = EXCLUDED.is_open,
                     price_band = EXCLUDED.price_band
                 """,
-                restaurants
+                restaurants,
             )
 
             print("Importing dishes...")
-
             cur.executemany(
                 """
                 INSERT INTO dishes (
@@ -118,34 +125,28 @@ def seed_database():
                     prep_minutes = EXCLUDED.prep_minutes,
                     rating = EXCLUDED.rating
                 """,
-                dishes
+                dishes,
             )
-
-            print("Verifying database...")
 
             cur.execute("SELECT COUNT(*) FROM restaurants")
             restaurant_count = cur.fetchone()[0]
-
             cur.execute("SELECT COUNT(*) FROM dishes")
             dish_count = cur.fetchone()[0]
-
             cur.execute("""
                 SELECT COUNT(*)
                 FROM dishes d
-                LEFT JOIN restaurants r
-                ON d.restaurant_id = r.id
+                LEFT JOIN restaurants r ON d.restaurant_id = r.id
                 WHERE r.id IS NULL
             """)
             orphan_count = cur.fetchone()[0]
 
     print("\n========== SEEDING COMPLETE ==========")
-    print(f"Restaurants: {restaurant_count}")
-    print(f"Dishes:      {dish_count}")
+    print(f"Restaurants:   {restaurant_count}")
+    print(f"Dishes:        {dish_count}")
     print(f"Orphan dishes: {orphan_count}")
 
     if restaurant_count != 120 or dish_count != 3000:
         raise RuntimeError("Dataset counts do not match expected values")
-
     if orphan_count:
         raise RuntimeError("Invalid restaurant references found")
 
@@ -153,4 +154,7 @@ def seed_database():
 
 
 if __name__ == "__main__":
-    seed_database()
+    parser = argparse.ArgumentParser(description="Seed Twiggy Genie PostgreSQL database.")
+    parser.add_argument("--force", action="store_true", help="Re-upsert dataset even if counts match.")
+    args = parser.parse_args()
+    seed_database(force=args.force)

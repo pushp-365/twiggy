@@ -1,4 +1,3 @@
-
 import {
   House,
   Utensils,
@@ -7,65 +6,90 @@ import {
   Clock,
   Settings,
   Sparkles,
+  LogOut,
+  ShieldCheck,
 } from "lucide-react";
 import { NavLink } from "react-router-dom";
 
 const navigation = [
-  { label: "Overview", icon: House, to: "/" },
+  { label: "Overview", icon: House, to: "/", end: true },
   { label: "Restaurants", icon: Utensils, to: "/restaurants" },
   { label: "Genie AI", icon: MessageCircle, to: "/genie" },
   { label: "My Orders", icon: ShoppingBag, to: "/orders" },
+  { label: "Recent activity", icon: Clock, to: "/activity" },
+  { label: "Settings", icon: Settings, to: "/settings" },
 ];
 
-export default function Sidebar({ profile }) {
-  const initials = (profile?.name || "Twiggy User").split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase();
+const DIET_LABELS = {
+  veg: "Veg",
+  eggetarian: "Eggetarian",
+  nonveg: "Non-veg",
+  jain: "Jain",
+};
+
+export default function Sidebar({ profile, onLogout }) {
+  const initials = (profile?.name || "Twiggy User")
+    .split(" ")
+    .filter(Boolean)
+    .map((part) => part[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+
   return (
     <aside className="sidebar">
       <div className="brand">
         <div className="brand-icon">
-          <Sparkles size={22} />
+          <Sparkles size={20} />
         </div>
         <span>twiggy<span className="brand-accent">.</span></span>
       </div>
 
-      <div className="workspace-label">WORKSPACE</div>
+      {/* User profile pinned right at the top — always visible without scrolling */}
+      <div className="sidebar-profile-card">
+        <div className="avatar">{initials}</div>
+        <div className="profile-meta">
+          <strong>{profile?.name || "Twiggy User"}</strong>
+          <small>{profile?.city || "Food explorer"}</small>
+          {profile?.diet && (
+            <span className="sidebar-diet-chip">
+              <ShieldCheck size={10} /> {DIET_LABELS[profile.diet] || profile.diet}
+            </span>
+          )}
+        </div>
+      </div>
 
-      <nav>
+      <div className="workspace-label">MENU</div>
+
+      <nav className="sidebar-nav">
         {navigation.map((item) => {
           const Icon = item.icon;
-
           return (
             <NavLink
               key={item.label}
               to={item.to}
+              end={item.end}
               className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}
             >
-              <Icon size={19} />
-              {item.label}
+              <Icon size={18} />
+              <span>{item.label}</span>
             </NavLink>
           );
         })}
       </nav>
 
-      <div className="sidebar-bottom">
-        <NavLink className="nav-item" to="/activity">
-          <Clock size={19} />
-          Recent activity
-        </NavLink>
-
-        <NavLink className="nav-item" to="/settings">
-          <Settings size={19} />
-          Settings
-        </NavLink>
-
-        <div className="profile">
-          <div className="avatar">{initials}</div>
-          <div>
-            <strong>{profile?.name || "Twiggy User"}</strong>
-            <small>{profile?.city || "Food explorer"}</small>
-          </div>
+      {onLogout && (
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="sidebar-logout-btn"
+            onClick={onLogout}
+          >
+            <LogOut size={16} />
+            <span>Log out</span>
+          </button>
         </div>
-      </div>
+      )}
     </aside>
   );
 }
