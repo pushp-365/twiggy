@@ -1,0 +1,54 @@
+
+# =========================
+# Web Backend
+# =========================
+fastapi
+uvicorn[standard]
+python-multipart
+
+# =========================
+# Database
+# =========================
+sqlalchemy
+psycopg[binary]
+alembic
+
+# =========================
+# Validation & Configuration
+# =========================
+pydantic
+pydantic-settings
+python-dotenv
+
+# =========================
+# Authentication & Security
+# =========================
+python-jose[cryptography]
+passlib[bcrypt]
+
+# =========================
+# MCP Server
+# =========================
+mcp
+
+# =========================
+# AI Agent
+# =========================
+google-genai
+
+# =========================
+# HTTP & Async
+# =========================
+httpx
+requests
+
+# =========================
+# Testing
+# =========================
+pytest
+pytest-asyncio
+
+# =========================
+# Utilities
+# =========================
+email-validator
