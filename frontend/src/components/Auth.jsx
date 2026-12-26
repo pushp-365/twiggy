@@ -470,16 +470,16 @@ export default function Auth({ onLogin }) {
               )}
             </div>
 
-            {mode === "signup" && otpSent && !isEmailVerified && (
+            {mode === "signup" && !isEmailVerified && (
               <div className="otp-verify-box">
-                <label>Enter 6-digit verification code</label>
+                <label>Email verification code (6-digit OTP)</label>
                 <div className="otp-email-row">
                   <div className="auth-input">
                     <Lock size={17} />
                     <input
                       inputMode="numeric"
                       maxLength={6}
-                      placeholder="123456"
+                      placeholder={otpSent ? "Enter 6-digit code" : "Click Send OTP first"}
                       value={otpCode}
                       onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
                     />
@@ -488,7 +488,7 @@ export default function Auth({ onLogin }) {
                     type="button"
                     className="otp-action-btn verify"
                     onClick={handleVerifyOtp}
-                    disabled={otpBusy || otpCode.length !== 6}
+                    disabled={otpBusy || otpCode.length !== 6 || !emailNormalized}
                   >
                     {otpBusy ? <Loader2 size={14} className="spin" /> : "Verify"}
                   </button>

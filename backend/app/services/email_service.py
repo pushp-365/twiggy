@@ -74,10 +74,16 @@ def send_otp_email(recipient: str, otp: str, ttl_minutes: int = 10) -> str:
             )
             if resp.status_code >= 400:
                 logger.error("Resend email error (%s): %s", resp.status_code, resp.text[:300])
-                raise HTTPException(
-                    status_code=502,
-                    detail="Could not send verification email right now. Please try again shortly.",
-                )
+                detail = "Could not send verification email right now. Please try again shortly."
+                try:
+                    provider_msg = str((resp.json() or {}).get("message") or "").strip()
+                except Exception:
+                    provider_msg = ""
+                if resp.status_code == 401:
+                    detail = "Email service rejected the API key. Check RESEND_API_KEY on the server."
+                elif provider_msg:
+                    detail = f"Email delivery failed: {provider_msg[:200]}"
+                raise HTTPException(status_code=502, detail=detail)
             return "resend"
         except httpx.HTTPError as exc:
             logger.exception("Resend network error: %s", exc)
