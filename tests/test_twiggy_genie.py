@@ -262,7 +262,15 @@ def test_auth_signup_login_and_profile(client, monkeypatch):
 
 def test_signup_email_otp_security(client, monkeypatch):
     # 1. Unconfigured email service MUST fail closed (503), never silently skip OTP
-    for key in ("RESEND_API_KEY", "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "OTP_DEV_CONSOLE_FALLBACK"):
+    for key in (
+        "BREVO_API_KEY",
+        "BREVO_SENDER_EMAIL",
+        "RESEND_API_KEY",
+        "SMTP_HOST",
+        "SMTP_USERNAME",
+        "SMTP_PASSWORD",
+        "OTP_DEV_CONSOLE_FALLBACK",
+    ):
         monkeypatch.delenv(key, raising=False)
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc_info:

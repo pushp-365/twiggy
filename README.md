@@ -90,11 +90,15 @@ ROAD_DISTANCE_MULTIPLIER=1.35
 DELIVERY_SPEED_KMPH=22.0
 ORDER_SIM_SPEED_MULTIPLIER=1.0
 
-# Email OTP Verification (Resend HTTPS API recommended on Render; free tier blocks SMTP ports 25/465/587)
-RESEND_API_KEY=your_resend_api_key
-RESEND_FROM_EMAIL=Twiggy Genie <onboarding@resend.dev>
-# Note: onboarding@resend.dev only sends to your own Resend signup email until a custom domain is verified.
-# Or standard SMTP (best for local/self-hosted deployments where SMTP ports are open):
+# Email OTP Verification (HTTPS API recommended on Render; free tier blocks SMTP ports 25/465/587)
+# Option 1 — Brevo (recommended without a custom domain; sends to ANY email, 300 free/day):
+BREVO_API_KEY=your_brevo_v3_api_key
+BREVO_SENDER_EMAIL=your_verified_sender@gmail.com
+BREVO_SENDER_NAME=Twiggy Genie
+# Option 2 — Resend (requires a verified custom domain to send to recipients other than your signup email):
+# RESEND_API_KEY=your_resend_api_key
+# RESEND_FROM_EMAIL=Twiggy Genie <onboarding@resend.dev>
+# Option 3 — Standard SMTP (best for local/self-hosted deployments where SMTP ports are open):
 # SMTP_HOST=smtp.gmail.com
 # SMTP_PORT=587
 # SMTP_USERNAME=your_email@gmail.com
@@ -246,6 +250,6 @@ Actual measured results from [evals/eval-results.json](./evals/eval-results.json
 ## Deployment Summary
 
 - **Database:** Render PostgreSQL (or Neon) — seed once via **External Database URL**, connect backend via **Internal Database URL**.
-- **Backend + `/mcp`:** Render Web Service (`Root Directory: backend`, `Build: pip install -r requirements.txt`, `Start: uvicorn app.main:app --host 0.0.0.0 --port $PORT`, `PYTHON_VERSION=3.10.11`). Set `RESEND_API_KEY` and `RESEND_FROM_EMAIL` (`Twiggy Genie <onboarding@resend.dev>`, without quotes in Render's UI) for signup OTP emails; `email_verification_otps` auto-creates on startup.
+- **Backend + `/mcp`:** Render Web Service (`Root Directory: backend`, `Build: pip install -r requirements.txt`, `Start: uvicorn app.main:app --host 0.0.0.0 --port $PORT`, `PYTHON_VERSION=3.10.11`). Set `BREVO_API_KEY` + `BREVO_SENDER_EMAIL` (recommended without a domain) or `RESEND_API_KEY` + `RESEND_FROM_EMAIL` for signup OTP emails; `email_verification_otps` auto-creates on startup.
 - **Frontend:** Vercel (`Root Directory: frontend`, `Framework: Vite`, `Build: npm run build`, `Output: dist`, `VITE_API_URL=https://twiggy-1-m4b3.onrender.com`). SPA rewrites configured in `frontend/vercel.json`.
 - **Docker (optional):** `backend/Dockerfile`, `frontend/Dockerfile`, and `docker-compose.yml`.

@@ -64,7 +64,7 @@ twiggy/
 │   │   ├── services/
 │   │   │   ├── commerce.py          # Shared commerce logic, simulator, preference memory (G2)
 │   │   │   ├── diet.py              # Dietary & canonical allergen normalization/filtering
-│   │   │   ├── email_service.py     # Resend / SMTP 6-digit OTP email delivery
+│   │   │   ├── email_service.py     # Brevo / Resend / SMTP 6-digit OTP email delivery
 │   │   │   ├── eta.py               # Haversine distance + road multiplier + speed ETA
 │   │   │   └── genie.py             # Groq-only tool-calling agent + SSE streaming + guardrails
 │   │   ├── database.py              # SQLAlchemy engine (auto-normalizes postgres://)
