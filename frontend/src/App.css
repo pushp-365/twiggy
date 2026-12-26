@@ -2459,8 +2459,17 @@
   border-radius: 8px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 12.5px;
+}
+
+.genie-order-link {
+  color: #166534;
+  font-weight: 800;
+  text-decoration: underline;
+  white-space: nowrap;
 }
 
 .genie-rec-grid {

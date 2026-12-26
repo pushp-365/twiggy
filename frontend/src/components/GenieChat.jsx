@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Send,
   Sparkles,
@@ -604,6 +605,9 @@ export default function GenieChat({
                     Order <strong>#{msg.order.order_id}</strong> placed · ₹{msg.order.total_amount} ·{" "}
                     <em>{msg.order.status}</em>
                   </span>
+                  <Link to="/orders" className="genie-order-link">
+                    View in My Orders →
+                  </Link>
                 </div>
               )}
 

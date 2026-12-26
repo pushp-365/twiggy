@@ -310,6 +310,9 @@ export default function App() {
     const onOrdersPage =
       location.pathname.startsWith("/orders") ||
       location.pathname.startsWith("/activity");
+    if (onOrdersPage) {
+      loadOrders();
+    }
     if (!onOrdersPage && !hasActiveOrder) return;
     const timer = setInterval(loadOrders, 4500);
     return () => clearInterval(timer);
