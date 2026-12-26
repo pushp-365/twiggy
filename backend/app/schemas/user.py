@@ -4,6 +4,21 @@ from typing import Literal
 AllowedDiet = Literal["veg", "jain", "eggetarian", "nonveg"]
 
 
+class SendOTPRequest(BaseModel):
+    email: EmailStr
+
+
+class VerifyOTPRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class VerifyOTPResponse(BaseModel):
+    verified: bool = True
+    email: EmailStr
+    verification_token: str
+
+
 class UserSignup(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     email: EmailStr
@@ -15,6 +30,7 @@ class UserSignup(BaseModel):
     delivery_address: str = Field(min_length=3, max_length=1000)
     delivery_lat: float | None = Field(default=None, ge=-90, le=90)
     delivery_lng: float | None = Field(default=None, ge=-180, le=180)
+    email_verification_token: str = Field(min_length=16, max_length=512)
 
 
 class UserLogin(BaseModel):

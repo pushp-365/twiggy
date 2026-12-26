@@ -25,7 +25,7 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams, database schema, E
 
 | ID | Milestone | Status | Implementation |
 | --- | --- | --- | --- |
-| **M1** | Auth & Profile (`address`, `diet`, `allergens`, `default_budget`, per-user ownership) | Complete | Email/password signup & login, Google OAuth 2.0 (hashed one-time exchange codes), `GET/PATCH /auth/me`, live GPS + Leaflet delivery map picker, strict `user_id` ownership on every cart & order. |
+| **M1** | Auth & Profile (`address`, `diet`, `allergens`, `default_budget`, per-user ownership) | Complete | Email/password signup with **mandatory 6-digit email OTP verification** (`send-otp` → `verify-otp` → single-use `email_verification_token`), login, Google OAuth 2.0 (hashed one-time exchange codes), `GET/PATCH /auth/me`, live GPS + Leaflet delivery map picker, strict `user_id` ownership on every cart & order. |
 | **M2** | Commerce API (filters, real ETA = prep + distance, menus, cart, lifecycle, closed blocked) | Complete | `GET /restaurants` (with `max_distance_km` & closest-first sorting + city alias normalization), `GET /restaurants/{id}/menu`, `GET /dishes/search`, cart CRUD (one restaurant per cart), Haversine distance ETA, durable timestamp-synced lifecycle (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` / `CANCELLED`) in **IST**, order cancellation & history clearing, closed restaurants blocked. |
 | **M3** | MCP Server (typed schemas, per-user auth, real client, confirmation-gated `place_order`) | Complete | Streamable HTTP at `/mcp` (plus stdio mode) with Bearer JWT middleware and 13 tools (including all 8 required names). Verified live via official `mcp` client. `place_order` requires a valid, unexpired, single-use `confirmation_id` from `preview_order`. |
 | **M4** | Genie Agent (NL on same tools, multi-turn, clarifying Q, preview + explicit confirmation) | Complete | Groq-only agent (`qwen/qwen3.8-27b` primary + Groq model failover) executing the exact same MCP tool functions. Injects live DB cart snapshot, persists per-user chat history across refreshes, supports multi-turn follow-ups, clarifying questions for ambiguous queries, inline XML tool-call recovery, cart preview, and explicit confirmation gating. |
@@ -44,6 +44,7 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams, database schema, E
 
 ## Security Highlights
 
+- **Email OTP verification on signup:** `POST /auth/signup/send-otp` → `POST /auth/signup/verify-otp` → `POST /auth/signup` requires a valid, unexpired, single-use, email-bound `email_verification_token` (`SELECT ... FOR UPDATE`). OTPs are stored as HMAC-SHA256 hashes (never plaintext), rate-limited with a 60s resend cooldown, expire in 10 minutes, lock out after 5 invalid attempts, and fail closed (`503`) if no email provider is configured.
 - **Strict backend authorization:** HS256 JWT authentication on REST, SSE, and `/mcp`; `401` on missing/invalid tokens; `404` when accessing another user's orders, confirmations, or streams.
 - **One-time OAuth exchange codes:** Google OAuth callback stores SHA-256 hashed codes with short TTL and single-use `SELECT ... FOR UPDATE` consumption.
 - **Concurrency-safe ordering:** `preview_order` creates a snapshot-hashed, cart-version-bound, 5-minute expiring UUID; `place_order` row-locks both confirmation and cart to prevent replay/race attacks.
@@ -88,6 +89,19 @@ GROQ_MODEL=qwen/qwen3.8-27b
 ROAD_DISTANCE_MULTIPLIER=1.35
 DELIVERY_SPEED_KMPH=22.0
 ORDER_SIM_SPEED_MULTIPLIER=1.0
+
+# Email OTP Verification (configure Resend OR SMTP; Resend recommended on Render)
+RESEND_API_KEY=your_resend_api_key
+RESEND_FROM_EMAIL="Twiggy Genie <onboarding@resend.dev>"
+# Or standard SMTP:
+# SMTP_HOST=smtp.gmail.com
+# SMTP_PORT=587
+# SMTP_USERNAME=your_email@gmail.com
+# SMTP_PASSWORD=your_app_password
+# SMTP_FROM_EMAIL=your_email@gmail.com
+# SMTP_USE_TLS=true
+# Local development only (never enable in production):
+# OTP_DEV_CONSOLE_FALLBACK=false
 ```
 
 ### Frontend (`frontend/.env` — see `frontend/.env.example`)
@@ -191,7 +205,7 @@ npm.cmd run build
 npm.cmd run lint
 ```
 
-Covers: dataset & prompt-injection preservation, auth/signup/login/profile, Google OAuth exchange lifecycle, Haversine ETA + missing coordinates, exact `/api/eval/token` contract, dietary & allergen blocking, closed restaurants, cart & confirmation guards (invalid/expired/reused/mutated), high-value `> ₹2,000` gate, cross-user ownership, cancellation & order history clearing, G2 preference memory safety re-check, G3 SSE order tracking stream, Genie code-level `place_order` block, and live Streamable HTTP `/mcp` auth & tools.
+Covers: dataset & prompt-injection preservation, auth/signup/login/profile, email OTP verification security (fail-closed `503`, missing/fake token, 60s cooldown, single-use OTP & token, cross-email binding, 5-attempt lockout, expiry), Google OAuth exchange lifecycle, Haversine ETA + missing coordinates, exact `/api/eval/token` contract, dietary & allergen blocking, closed restaurants, cart & confirmation guards (invalid/expired/reused/mutated), high-value `> ₹2,000` gate, cross-user ownership, cancellation & order history clearing, G2 preference memory safety re-check, G3 SSE order tracking stream, Genie code-level `place_order` block, and live Streamable HTTP `/mcp` auth & tools.
 
 ---
 

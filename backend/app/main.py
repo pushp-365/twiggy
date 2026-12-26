@@ -1,3 +1,4 @@
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -8,6 +9,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.auth.security import SECRET_KEY
 from app.database import engine
+from app.models import Base
 from app.mcp_server.server import build_streamable_http_app, mcp as mcp_server
 from app.routes.auth import router as auth_router
 from app.routes.cart import router as cart_router
@@ -16,6 +18,8 @@ from app.routes.eval import router as eval_router
 from app.routes.genie import router as genie_router
 from app.routes.orders import router as orders_router
 from app.routes.restaurants import router as restaurant_router
+
+logger = logging.getLogger(__name__)
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 SESSION_SECRET = os.getenv("SESSION_SECRET_KEY", SECRET_KEY)
@@ -27,6 +31,11 @@ mcp_http_app = build_streamable_http_app(streamable_http_path="/")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Ensure newly added tables (e.g. email_verification_otps) exist automatically.
+    try:
+        Base.metadata.create_all(bind=engine)
+    except Exception:
+        logger.warning("Could not auto-create database tables at startup; check DATABASE_URL.")
     async with mcp_server.session_manager.run():
         yield
 

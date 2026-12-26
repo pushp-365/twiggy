@@ -38,6 +38,7 @@ from app.models import (
     Cart,
     CartItem,
     Dish,
+    EmailVerificationOTP,
     GoogleAuthCode,
     Order,
     OrderConfirmation,
@@ -45,30 +46,35 @@ from app.models import (
     Restaurant,
     User,
 )
+from app.services.email_service import send_otp_email
 from app.services.eta import calculate_eta, haversine_km
 from app.services.genie import _execute_mcp_tool_guarded, is_explicit_confirmation
 
 
-# Track user IDs created during test run for clean teardown.
+# Track user IDs and OTP test emails created during test run for clean teardown.
 _CREATED_USER_IDS: list[int] = []
+_CREATED_OTP_EMAILS: list[str] = []
 
 
-def _cleanup_user_ids(user_ids: list[int]) -> None:
-    if not user_ids:
+def _cleanup_user_ids(user_ids: list[int], otp_emails: list[str] | None = None) -> None:
+    if not user_ids and not otp_emails:
         return
     db = SessionLocal()
     try:
-        db.query(GoogleAuthCode).filter(GoogleAuthCode.user_id.in_(user_ids)).delete(synchronize_session=False)
-        db.query(OrderConfirmation).filter(OrderConfirmation.user_id.in_(user_ids)).delete(synchronize_session=False)
-        order_ids = [r[0] for r in db.query(Order.id).filter(Order.user_id.in_(user_ids)).all()]
-        if order_ids:
-            db.query(OrderItem).filter(OrderItem.order_id.in_(order_ids)).delete(synchronize_session=False)
-            db.query(Order).filter(Order.id.in_(order_ids)).delete(synchronize_session=False)
-        cart_ids = [r[0] for r in db.query(Cart.id).filter(Cart.user_id.in_(user_ids)).all()]
-        if cart_ids:
-            db.query(CartItem).filter(CartItem.cart_id.in_(cart_ids)).delete(synchronize_session=False)
-            db.query(Cart).filter(Cart.id.in_(cart_ids)).delete(synchronize_session=False)
-        db.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
+        if otp_emails:
+            db.query(EmailVerificationOTP).filter(EmailVerificationOTP.email.in_(otp_emails)).delete(synchronize_session=False)
+        if user_ids:
+            db.query(GoogleAuthCode).filter(GoogleAuthCode.user_id.in_(user_ids)).delete(synchronize_session=False)
+            db.query(OrderConfirmation).filter(OrderConfirmation.user_id.in_(user_ids)).delete(synchronize_session=False)
+            order_ids = [r[0] for r in db.query(Order.id).filter(Order.user_id.in_(user_ids)).all()]
+            if order_ids:
+                db.query(OrderItem).filter(OrderItem.order_id.in_(order_ids)).delete(synchronize_session=False)
+                db.query(Order).filter(Order.id.in_(order_ids)).delete(synchronize_session=False)
+            cart_ids = [r[0] for r in db.query(Cart.id).filter(Cart.user_id.in_(user_ids)).all()]
+            if cart_ids:
+                db.query(CartItem).filter(CartItem.cart_id.in_(cart_ids)).delete(synchronize_session=False)
+                db.query(Cart).filter(Cart.id.in_(cart_ids)).delete(synchronize_session=False)
+            db.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
         db.commit()
     finally:
         db.close()
@@ -89,8 +95,33 @@ def client(monkeypatch_module=None):
             yield tc
     finally:
         orders_route.simulate_order_progress = orig_sim
-        _cleanup_user_ids(_CREATED_USER_IDS)
+        _cleanup_user_ids(_CREATED_USER_IDS, _CREATED_OTP_EMAILS)
         _CREATED_USER_IDS.clear()
+        _CREATED_OTP_EMAILS.clear()
+
+
+def _verify_email_via_otp(client: TestClient, email: str, monkeypatch) -> tuple[str, str]:
+    """Run send-otp -> verify-otp with captured code (no external email call)."""
+    captured: dict[str, str] = {}
+
+    def _fake_send(recipient: str, otp: str, ttl_minutes: int = 10) -> str:
+        captured["recipient"] = recipient
+        captured["otp"] = otp
+        return "test_stub"
+
+    monkeypatch.setattr("app.routes.auth.send_otp_email", _fake_send)
+    _CREATED_OTP_EMAILS.append(email.strip().lower())
+
+    send_resp = client.post("/auth/signup/send-otp", json={"email": email})
+    assert send_resp.status_code == 200, send_resp.text
+    assert captured["recipient"] == email.strip().lower()
+    assert len(captured["otp"]) == 6 and captured["otp"].isdigit()
+
+    verify_resp = client.post("/auth/signup/verify-otp", json={"email": email, "otp": captured["otp"]})
+    assert verify_resp.status_code == 200, verify_resp.text
+    vdata = verify_resp.json()
+    assert vdata["verified"] is True
+    return vdata["verification_token"], captured["otp"]
 
 
 def _create_eval_user(client: TestClient, *, diet="veg", allergens=None, city="Delhi", budget=500, lat=None, lng=None) -> tuple[str, int]:
@@ -167,8 +198,10 @@ def test_dataset_integrity_and_injections_preserved():
 # 2. Authentication, signup, login, profile & Google OAuth exchange
 # ---------------------------------------------------------------------------
 
-def test_auth_signup_login_and_profile(client):
+def test_auth_signup_login_and_profile(client, monkeypatch):
     email = f"pytest-{uuid.uuid4().hex[:8]}@twiggy.example"
+    verification_token, _ = _verify_email_via_otp(client, email, monkeypatch)
+
     signup_resp = client.post(
         "/auth/signup",
         json={
@@ -182,6 +215,7 @@ def test_auth_signup_login_and_profile(client):
             "delivery_address": "12 MG Road, Bengaluru",
             "delivery_lat": 12.9716,
             "delivery_lng": 77.5946,
+            "email_verification_token": verification_token,
         },
     )
     assert signup_resp.status_code == 201, signup_resp.text
@@ -189,7 +223,8 @@ def test_auth_signup_login_and_profile(client):
     _CREATED_USER_IDS.append(user_data["id"])
     assert user_data["allergens"] == ["peanut", "tree_nut"]
 
-    # Duplicate email rejected
+    # Duplicate email rejected at both send-otp and signup
+    assert client.post("/auth/signup/send-otp", json={"email": email}).status_code == 409
     dup = client.post(
         "/auth/signup",
         json={
@@ -201,6 +236,7 @@ def test_auth_signup_login_and_profile(client):
             "allergens": [],
             "default_budget": 450,
             "delivery_address": "12 MG Road, Bengaluru",
+            "email_verification_token": verification_token,
         },
     )
     assert dup.status_code == 409
@@ -222,6 +258,125 @@ def test_auth_signup_login_and_profile(client):
     assert patched["city"] == "Bengaluru"
     assert patched["diet"] == "veg"
     assert patched["allergens"] == ["peanut", "tree_nut"]
+
+
+def test_signup_email_otp_security(client, monkeypatch):
+    # 1. Unconfigured email service MUST fail closed (503), never silently skip OTP
+    for key in ("RESEND_API_KEY", "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "OTP_DEV_CONSOLE_FALLBACK"):
+        monkeypatch.delenv(key, raising=False)
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc_info:
+        send_otp_email("no-config@twiggy.example", "123456")
+    assert exc_info.value.status_code == 503
+
+    base_payload = {
+        "name": "OTP Tester",
+        "password": "StrongPassword123!",
+        "city": "Delhi",
+        "diet": "veg",
+        "allergens": [],
+        "default_budget": 500,
+        "delivery_address": "Connaught Place, Delhi",
+    }
+
+    # 2. Signup without email_verification_token rejected (422)
+    email_a = f"otp-a-{uuid.uuid4().hex[:8]}@twiggy.example"
+    email_b = f"otp-b-{uuid.uuid4().hex[:8]}@twiggy.example"
+    email_c = f"otp-c-{uuid.uuid4().hex[:8]}@twiggy.example"
+    assert client.post("/auth/signup", json={**base_payload, "email": email_a}).status_code == 422
+
+    # 3. Signup with fake/unverified token rejected (400)
+    fake_tok = "x" * 32
+    assert client.post(
+        "/auth/signup",
+        json={**base_payload, "email": email_a, "email_verification_token": fake_tok},
+    ).status_code == 400
+
+    # 4. Send & verify OTP for email_a
+    token_a, otp_a = _verify_email_via_otp(client, email_a, monkeypatch)
+
+    # 5. Resend cooldown enforced (429)
+    assert client.post("/auth/signup/send-otp", json={"email": email_a}).status_code == 429
+
+    # 6. Re-verifying already-verified OTP rejected (strictly single-use OTP)
+    assert client.post("/auth/signup/verify-otp", json={"email": email_a, "otp": otp_a}).status_code == 400
+
+    # 7. Cross-email token rejected (token for email_a cannot register email_b)
+    assert client.post(
+        "/auth/signup",
+        json={**base_payload, "email": email_b, "email_verification_token": token_a},
+    ).status_code == 400
+
+    # 8. Valid signup consumes token; reusing token for a new signup attempt fails
+    ok = client.post(
+        "/auth/signup",
+        json={**base_payload, "email": email_a, "email_verification_token": token_a},
+    )
+    assert ok.status_code == 201, ok.text
+    _CREATED_USER_IDS.append(ok.json()["id"])
+
+    # Confirm OTP record is marked consumed in PostgreSQL and cannot be reused even if email differs
+    db = SessionLocal()
+    try:
+        rec_a = db.query(EmailVerificationOTP).filter(EmailVerificationOTP.email == email_a).first()
+        assert rec_a is not None and rec_a.consumed_at is not None
+    finally:
+        db.close()
+
+    # 9. Wrong OTP attempts increment and lock out after 5 tries
+    captured_b: dict[str, str] = {}
+    monkeypatch.setattr(
+        "app.routes.auth.send_otp_email",
+        lambda recipient, otp, ttl_minutes=10: captured_b.update({"otp": otp}) or "test_stub",
+    )
+    _CREATED_OTP_EMAILS.append(email_b)
+    assert client.post("/auth/signup/send-otp", json={"email": email_b}).status_code == 200
+    wrong_otp = "000000" if captured_b["otp"] != "000000" else "999999"
+    for attempt in range(5):
+        r = client.post("/auth/signup/verify-otp", json={"email": email_b, "otp": wrong_otp})
+        assert r.status_code == 400
+    # Even the correct OTP must now fail because max attempts invalidated it
+    assert client.post("/auth/signup/verify-otp", json={"email": email_b, "otp": captured_b["otp"]}).status_code == 400
+
+    # 10. Expired OTP rejected & expired verification token rejected
+    captured_c: dict[str, str] = {}
+    monkeypatch.setattr(
+        "app.routes.auth.send_otp_email",
+        lambda recipient, otp, ttl_minutes=10: captured_c.update({"otp": otp}) or "test_stub",
+    )
+    _CREATED_OTP_EMAILS.append(email_c)
+    assert client.post("/auth/signup/send-otp", json={"email": email_c}).status_code == 200
+    db = SessionLocal()
+    try:
+        rec_c = db.query(EmailVerificationOTP).filter(EmailVerificationOTP.email == email_c).first()
+        rec_c.expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+        db.commit()
+    finally:
+        db.close()
+    assert client.post("/auth/signup/verify-otp", json={"email": email_c, "otp": captured_c["otp"]}).status_code == 400
+
+    # Reset expiry, verify, then expire the verification_token and verify signup fails
+    db = SessionLocal()
+    try:
+        rec_c = db.query(EmailVerificationOTP).filter(EmailVerificationOTP.email == email_c).first()
+        rec_c.expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+        db.commit()
+    finally:
+        db.close()
+    vc = client.post("/auth/signup/verify-otp", json={"email": email_c, "otp": captured_c["otp"]})
+    assert vc.status_code == 200
+    tok_c = vc.json()["verification_token"]
+    db = SessionLocal()
+    try:
+        rec_c = db.query(EmailVerificationOTP).filter(EmailVerificationOTP.email == email_c).first()
+        rec_c.token_expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+        db.commit()
+    finally:
+        db.close()
+    assert client.post(
+        "/auth/signup",
+        json={**base_payload, "email": email_c, "email_verification_token": tok_c},
+    ).status_code == 400
 
 
 def test_google_oauth_code_exchange_lifecycle(client):

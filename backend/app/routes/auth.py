@@ -1,4 +1,7 @@
+import hashlib
+import hmac
 import os
+import secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
@@ -11,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
 from app.auth.security import (
+    SECRET_KEY,
     create_access_token,
     generate_exchange_code,
     hash_exchange_code,
@@ -18,15 +22,19 @@ from app.auth.security import (
     verify_password,
 )
 from app.database import get_db
-from app.models import GoogleAuthCode, User
+from app.models import EmailVerificationOTP, GoogleAuthCode, User
 from app.schemas.user import (
     GoogleExchangeRequest,
+    SendOTPRequest,
     TokenResponse,
-    UserUpdate,
     UserResponse,
     UserSignup,
+    UserUpdate,
+    VerifyOTPRequest,
+    VerifyOTPResponse,
 )
 from app.services.diet import normalize_allergens
+from app.services.email_service import send_otp_email
 
 router = APIRouter(
     prefix="/auth",
@@ -60,6 +68,138 @@ def _frontend_error_redirect(error_code: str) -> RedirectResponse:
     )
 
 
+OTP_TTL_MINUTES = int(os.getenv("OTP_TTL_MINUTES", "10"))
+OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv("OTP_RESEND_COOLDOWN_SECONDS", "60"))
+OTP_MAX_ATTEMPTS = int(os.getenv("OTP_MAX_ATTEMPTS", "5"))
+OTP_VERIFICATION_TOKEN_TTL_MINUTES = int(os.getenv("OTP_VERIFICATION_TOKEN_TTL_MINUTES", "15"))
+
+
+def _hash_otp(email: str, otp: str) -> str:
+    return hmac.new(
+        SECRET_KEY.encode("utf-8"),
+        f"{email}:{otp}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+@router.post("/signup/send-otp")
+def send_signup_otp(payload: SendOTPRequest, db: Session = Depends(get_db)):
+    normalized_email = payload.email.strip().lower()
+    if db.query(User.id).filter(User.email == normalized_email).first():
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    now = datetime.now(timezone.utc)
+    recent = (
+        db.query(EmailVerificationOTP)
+        .filter(EmailVerificationOTP.email == normalized_email)
+        .order_by(EmailVerificationOTP.created_at.desc())
+        .first()
+    )
+    if recent and recent.created_at is not None:
+        created = recent.created_at
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        elapsed = (now - created).total_seconds()
+        if elapsed < OTP_RESEND_COOLDOWN_SECONDS:
+            wait = int(OTP_RESEND_COOLDOWN_SECONDS - elapsed) + 1
+            raise HTTPException(
+                status_code=429,
+                detail=f"Please wait {wait} seconds before requesting another OTP.",
+            )
+
+    otp = f"{secrets.randbelow(900000) + 100000}"
+
+    # Invalidate older unconsumed OTPs for this email before issuing a fresh one.
+    db.query(EmailVerificationOTP).filter(
+        EmailVerificationOTP.email == normalized_email,
+        EmailVerificationOTP.consumed_at.is_(None),
+    ).update({"expires_at": now}, synchronize_session=False)
+
+    record = EmailVerificationOTP(
+        email=normalized_email,
+        otp_hash=_hash_otp(normalized_email, otp),
+        attempts=0,
+        expires_at=now + timedelta(minutes=OTP_TTL_MINUTES),
+        created_at=now,
+    )
+    db.add(record)
+    db.flush()
+
+    try:
+        send_otp_email(normalized_email, otp, ttl_minutes=OTP_TTL_MINUTES)
+    except HTTPException:
+        db.rollback()
+        raise
+
+    db.commit()
+    return {
+        "message": f"Verification code sent to {normalized_email}. Valid for {OTP_TTL_MINUTES} minutes.",
+        "expires_in_seconds": OTP_TTL_MINUTES * 60,
+        "resend_after_seconds": OTP_RESEND_COOLDOWN_SECONDS,
+    }
+
+
+@router.post("/signup/verify-otp", response_model=VerifyOTPResponse)
+def verify_signup_otp(payload: VerifyOTPRequest, db: Session = Depends(get_db)):
+    normalized_email = payload.email.strip().lower()
+    now = datetime.now(timezone.utc)
+
+    record = (
+        db.query(EmailVerificationOTP)
+        .filter(
+            EmailVerificationOTP.email == normalized_email,
+            EmailVerificationOTP.verified_at.is_(None),
+            EmailVerificationOTP.consumed_at.is_(None),
+        )
+        .order_by(EmailVerificationOTP.created_at.desc())
+        .with_for_update()
+        .first()
+    )
+    if not record:
+        raise HTTPException(status_code=400, detail="No active OTP found. Request a new verification code.")
+
+    expires_at = record.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= now:
+        raise HTTPException(status_code=400, detail="OTP has expired. Request a new verification code.")
+
+    if record.attempts >= OTP_MAX_ATTEMPTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Too many invalid attempts. Request a new verification code.",
+        )
+
+    expected_hash = _hash_otp(normalized_email, payload.otp.strip())
+    if not hmac.compare_digest(record.otp_hash, expected_hash):
+        record.attempts += 1
+        remaining = max(0, OTP_MAX_ATTEMPTS - record.attempts)
+        if remaining == 0:
+            record.expires_at = now
+        db.commit()
+        if remaining == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Too many invalid attempts. This OTP is now invalid; request a new one.",
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=f"Incorrect OTP. {remaining} attempt(s) remaining.",
+        )
+
+    raw_token = generate_exchange_code()
+    record.verified_at = now
+    record.verification_token_hash = hash_exchange_code(raw_token)
+    record.token_expires_at = now + timedelta(minutes=OTP_VERIFICATION_TOKEN_TTL_MINUTES)
+    db.commit()
+
+    return {
+        "verified": True,
+        "email": normalized_email,
+        "verification_token": raw_token,
+    }
+
+
 @router.post(
     "/signup",
     response_model=UserResponse,
@@ -70,6 +210,35 @@ def signup(data: UserSignup, db: Session = Depends(get_db)):
     existing_user = db.query(User).filter(User.email == normalized_email).first()
     if existing_user:
         raise HTTPException(status_code=409, detail="Email already registered")
+
+    # Enforce single-use, unexpired OTP verification token bound to this exact email.
+    now = datetime.now(timezone.utc)
+    token_hash = hash_exchange_code(data.email_verification_token)
+    otp_record = (
+        db.query(EmailVerificationOTP)
+        .filter(
+            EmailVerificationOTP.email == normalized_email,
+            EmailVerificationOTP.verification_token_hash == token_hash,
+            EmailVerificationOTP.verified_at.isnot(None),
+            EmailVerificationOTP.consumed_at.is_(None),
+        )
+        .with_for_update()
+        .first()
+    )
+    if not otp_record or otp_record.token_expires_at is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Email verification required. Please verify your email with the OTP first.",
+        )
+
+    token_exp = otp_record.token_expires_at
+    if token_exp.tzinfo is None:
+        token_exp = token_exp.replace(tzinfo=timezone.utc)
+    if token_exp <= now:
+        raise HTTPException(
+            status_code=400,
+            detail="Email verification expired. Please request and verify a new OTP.",
+        )
 
     user = User(
         name=data.name.strip(),
@@ -82,9 +251,10 @@ def signup(data: UserSignup, db: Session = Depends(get_db)):
         delivery_address=data.delivery_address.strip(),
         delivery_lat=data.delivery_lat,
         delivery_lng=data.delivery_lng,
-        created_at=datetime.now(timezone.utc),
+        created_at=now,
     )
 
+    otp_record.consumed_at = now
     db.add(user)
     db.commit()
     db.refresh(user)

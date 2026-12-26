@@ -58,12 +58,13 @@ twiggy/
 │   │   │   ├── schemas.py           # JSON-safe MCP response helpers
 │   │   │   ├── server.py            # Streamable HTTP (/mcp) & stdio MCP server (13 tools)
 │   │   │   └── tools/               # restaurants.py · menu.py · cart.py · orders.py
-│   │   ├── models/models.py         # SQLAlchemy ORM (9 PostgreSQL tables)
+│   │   ├── models/models.py         # SQLAlchemy ORM (10 PostgreSQL tables)
 │   │   ├── routes/                  # auth · restaurants · dishes · cart · orders · genie · eval
 │   │   ├── schemas/                 # Pydantic v2 input/output validation schemas
 │   │   ├── services/
 │   │   │   ├── commerce.py          # Shared commerce logic, simulator, preference memory (G2)
 │   │   │   ├── diet.py              # Dietary & canonical allergen normalization/filtering
+│   │   │   ├── email_service.py     # Resend / SMTP 6-digit OTP email delivery
 │   │   │   ├── eta.py               # Haversine distance + road multiplier + speed ETA
 │   │   │   └── genie.py             # Groq-only tool-calling agent + SSE streaming + guardrails
 │   │   ├── database.py              # SQLAlchemy engine (auto-normalizes postgres://)
@@ -97,7 +98,7 @@ twiggy/
 │   │   ├── App.jsx / App.css / index.css / main.jsx
 │   ├── vercel.json                  # SPA rewrite for React Router
 │   └── Dockerfile
-├── tests/test_twiggy_genie.py       # 12 end-to-end PostgreSQL + MCP + SSE tests
+├── tests/test_twiggy_genie.py       # 13 end-to-end PostgreSQL + MCP + SSE + OTP tests
 ├── evals/eval-results.json          # Actual measured 25-intent evaluation report
 ├── docker-compose.yml               # Optional local containerized stack
 ├── ARCHITECTURE.md                  # This document
@@ -119,6 +120,7 @@ twiggy/
 | `order_items` | Immutable snapshot of ordered items & unit prices | FK `order_id → orders.id` |
 | `order_confirmations` | Preview confirmation tokens | Unique UUID, `user_id`, `cart_version`, SHA-256 `cart_snapshot_hash`, `expires_at`, `consumed_at` |
 | `google_auth_codes` | One-time hashed OAuth exchange codes | Unique `code_hash` (SHA-256), `expires_at`, `consumed_at` |
+| `email_verification_otps` | Hashed signup OTP codes & single-use proof tokens | Indexed `email`, HMAC-SHA256 `otp_hash`, unique SHA-256 `verification_token_hash`, `attempts`, `expires_at`, `verified_at`, `consumed_at` |
 
 ---
 
@@ -181,7 +183,7 @@ sequenceDiagram
 
 ## 7. Security Controls Summary
 
-1. **Authentication & Ownership**: Bcrypt passwords, HS256 JWTs, SHA-256 single-use expiring Google OAuth exchange codes, strict `user_id` scoping on every cart, confirmation, order, delete, cancel, and SSE endpoint.
+1. **Authentication, Email OTP & Ownership**: Bcrypt passwords, mandatory 6-digit email OTP verification on signup (`POST /auth/signup/send-otp` → `POST /auth/signup/verify-otp` → `POST /auth/signup` with HMAC-SHA256 hashed OTP, 60s resend cooldown, 5-attempt lockout, 10m OTP TTL, 15m single-use email-bound `email_verification_token`, fail-closed `503` when no mail provider is configured), HS256 JWTs, SHA-256 single-use expiring Google OAuth exchange codes, strict `user_id` scoping on every cart, confirmation, order, delete, cancel, and SSE endpoint.
 2. **Backend-Enforced Dietary & Allergen Rules**: Canonical alias normalization (`peanuts → peanut`, `tree nuts → tree_nut`, `prawns → shellfish`, `milk → dairy`, etc.) enforced at search, menu, add-to-cart, preview, order placement, and G2 preference memory.
 3. **Confirmation & Concurrency Safety**: Row-level `SELECT ... FOR UPDATE` locking prevents double-spend/reuse races; confirmation UUIDs expire after 5 minutes and invalidate automatically if cart version, items, prices, or delivery address change.
 4. **High-Value Order Gate**: Totals `> ₹2,000` require an extra explicit confirmation (`confirm_high_value: true`) in REST, MCP, UI checkout modal, and Genie.

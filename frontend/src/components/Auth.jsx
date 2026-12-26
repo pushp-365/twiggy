@@ -46,6 +46,13 @@ export default function Auth({ onLogin }) {
   const [deviceCoords, setDeviceCoords] = useState(null);
   const [locNote, setLocNote] = useState("");
   const [error, setError] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState("");
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpNotice, setOtpNotice] = useState("");
+  const [verificationToken, setVerificationToken] = useState("");
+  const [verifiedEmail, setVerifiedEmail] = useState("");
+  const [resendCooldown, setResendCooldown] = useState(0);
   const exchangedRef = useRef(false);
 
   const [form, setForm] = useState({
@@ -132,9 +139,79 @@ export default function Auth({ onLogin }) {
       .finally(() => setLoading(false));
   }, [onLogin]);
 
+  const emailNormalized = form.email.trim().toLowerCase();
+  const isEmailVerified = Boolean(verificationToken && verifiedEmail === emailNormalized);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [resendCooldown]);
+
+  function resetOtpState() {
+    setOtpSent(false);
+    setOtpCode("");
+    setOtpNotice("");
+    setVerificationToken("");
+    setVerifiedEmail("");
+    setResendCooldown(0);
+  }
+
+  async function handleSendOtp() {
+    if (!emailNormalized || !emailNormalized.includes("@")) {
+      setError("Enter a valid email address first.");
+      return;
+    }
+    setError("");
+    setOtpNotice("");
+    setOtpBusy(true);
+    try {
+      const resp = await api.post("/auth/signup/send-otp", { email: emailNormalized });
+      setOtpSent(true);
+      setOtpCode("");
+      setVerificationToken("");
+      setVerifiedEmail("");
+      setResendCooldown(resp.data?.resend_after_seconds || 60);
+      setOtpNotice(resp.data?.message || "Verification code sent to your email.");
+    } catch (err) {
+      setError(err.response?.data?.detail || "Could not send verification code.");
+    } finally {
+      setOtpBusy(false);
+    }
+  }
+
+  async function handleVerifyOtp() {
+    if (otpCode.trim().length !== 6) {
+      setError("Enter the 6-digit OTP sent to your email.");
+      return;
+    }
+    setError("");
+    setOtpNotice("");
+    setOtpBusy(true);
+    try {
+      const resp = await api.post("/auth/signup/verify-otp", {
+        email: emailNormalized,
+        otp: otpCode.trim(),
+      });
+      setVerificationToken(resp.data.verification_token);
+      setVerifiedEmail(resp.data.email.toLowerCase());
+      setOtpNotice("Email verified! You can now create your account.");
+    } catch (err) {
+      setError(err.response?.data?.detail || "Could not verify OTP.");
+    } finally {
+      setOtpBusy(false);
+    }
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setError("");
+
+    if (mode === "signup" && !isEmailVerified) {
+      setError("Please verify your email address with the OTP before creating your account.");
+      return;
+    }
+
     setLoading(true);
 
     try {
@@ -142,7 +219,7 @@ export default function Auth({ onLogin }) {
         const fallbackCoords = CITY_COORDS[form.city] || null;
         await api.post("/auth/signup", {
           name: form.name,
-          email: form.email,
+          email: emailNormalized,
           password: form.password,
           city: form.city,
           diet: form.diet,
@@ -154,6 +231,7 @@ export default function Auth({ onLogin }) {
           delivery_address: form.delivery_address,
           delivery_lat: deviceCoords?.lat ?? fallbackCoords?.lat ?? null,
           delivery_lng: deviceCoords?.lng ?? fallbackCoords?.lng ?? null,
+          email_verification_token: verificationToken,
         });
       }
 
@@ -339,16 +417,90 @@ export default function Auth({ onLogin }) {
             )}
 
             <label>Email address</label>
-            <div className="auth-input">
-              <Mail size={18} />
-              <input
-                type="email"
-                required
-                placeholder="you@example.com"
-                value={form.email}
-                onChange={(e) => update("email", e.target.value)}
-              />
+            <div className="otp-email-row">
+              <div className={`auth-input ${mode === "signup" && isEmailVerified ? "verified-input" : ""}`}>
+                <Mail size={18} />
+                <input
+                  type="email"
+                  required
+                  disabled={mode === "signup" && isEmailVerified}
+                  placeholder="you@example.com"
+                  value={form.email}
+                  onChange={(e) => {
+                    update("email", e.target.value);
+                    if (mode === "signup" && otpSent && !isEmailVerified) {
+                      setOtpSent(false);
+                      setOtpCode("");
+                      setOtpNotice("");
+                    }
+                  }}
+                />
+                {mode === "signup" && isEmailVerified && (
+                  <span className="otp-verified-badge">
+                    <CheckCircle2 size={13} /> Verified
+                  </span>
+                )}
+              </div>
+              {mode === "signup" && !isEmailVerified && (
+                <button
+                  type="button"
+                  className="otp-action-btn"
+                  onClick={handleSendOtp}
+                  disabled={otpBusy || resendCooldown > 0 || !emailNormalized}
+                >
+                  {otpBusy && !otpSent ? (
+                    <Loader2 size={14} className="spin" />
+                  ) : resendCooldown > 0 ? (
+                    `${resendCooldown}s`
+                  ) : otpSent ? (
+                    "Resend"
+                  ) : (
+                    "Send OTP"
+                  )}
+                </button>
+              )}
+              {mode === "signup" && isEmailVerified && (
+                <button
+                  type="button"
+                  className="otp-change-btn"
+                  onClick={resetOtpState}
+                >
+                  Change
+                </button>
+              )}
             </div>
+
+            {mode === "signup" && otpSent && !isEmailVerified && (
+              <div className="otp-verify-box">
+                <label>Enter 6-digit verification code</label>
+                <div className="otp-email-row">
+                  <div className="auth-input">
+                    <Lock size={17} />
+                    <input
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="123456"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="otp-action-btn verify"
+                    onClick={handleVerifyOtp}
+                    disabled={otpBusy || otpCode.length !== 6}
+                  >
+                    {otpBusy ? <Loader2 size={14} className="spin" /> : "Verify"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mode === "signup" && otpNotice && (
+              <div className="otp-success-note">
+                <CheckCircle2 size={13} /> {otpNotice}
+              </div>
+            )}
 
             <label>Password</label>
             <div className="auth-input">
@@ -386,7 +538,11 @@ export default function Auth({ onLogin }) {
 
             {error && <div className="auth-error">{error}</div>}
 
-            <button type="submit" className="auth-submit" disabled={loading}>
+            <button
+              type="submit"
+              className="auth-submit"
+              disabled={loading || (mode === "signup" && !isEmailVerified)}
+            >
               {loading ? "Please wait..." : (
                 <>
                   {mode === "login" ? "Sign in" : "Create account"}
@@ -403,6 +559,7 @@ export default function Auth({ onLogin }) {
               onClick={() => {
                 setMode(mode === "login" ? "signup" : "login");
                 setError("");
+                resetOtpState();
               }}
             >
               {mode === "login" ? "Create account" : "Sign in"}
