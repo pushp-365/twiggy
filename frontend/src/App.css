@@ -1931,6 +1931,113 @@
   .activity-row {
     flex-wrap: wrap;
   }
+  .creator-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* Professional Creator Card (About page footer) */
+.city-chip {
+  background: #fff5e5;
+  border-color: #f4d2a6;
+  color: #8a4308;
+}
+
+.creator-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 24px;
+  padding: 28px 32px;
+  border-radius: 20px;
+  background: var(--twiggy-dark);
+  color: #fff8ed;
+  border: 1px solid #3f372d;
+  box-shadow: 0 16px 34px rgba(41, 37, 31, 0.16);
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.creator-left {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  max-width: 520px;
+}
+
+.creator-monogram {
+  width: 60px;
+  height: 60px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #ffc83d, #f97316);
+  color: #29251f;
+  font-family: Manrope, sans-serif;
+  font-size: 21px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  box-shadow: 0 8px 18px rgba(249, 115, 22, 0.35);
+}
+
+.creator-eyebrow {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.5px;
+  color: var(--twiggy-yellow);
+}
+
+.creator-left h3 {
+  font-family: Manrope, sans-serif;
+  font-size: 22px;
+  margin: 4px 0 6px;
+  color: #ffffff;
+}
+
+.creator-left p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #d6c8b6;
+}
+
+.creator-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.creator-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 15px;
+  border-radius: 10px;
+  border: 1px solid #4d4337;
+  background: #383027;
+  color: #fff8ed;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: transform 0.14s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.creator-link-btn:hover {
+  background: #473d31;
+  border-color: var(--twiggy-yellow);
+  transform: translateY(-2px);
+}
+
+.creator-link-btn.primary {
+  background: var(--twiggy-orange);
+  border-color: var(--twiggy-orange);
+  color: white;
+}
+
+.creator-link-btn.primary:hover {
+  background: var(--twiggy-orange-dark);
+  border-color: var(--twiggy-orange-dark);
 }
 
 .status {
