@@ -226,6 +226,46 @@ function ToolTraceList({ traces, activeTool }) {
   );
 }
 
+function chatStorageKey(userId) {
+  return userId ? `twiggy_genie_chat_${userId}` : null;
+}
+
+function buildWelcomeMessage(profile) {
+  return {
+    role: "assistant",
+    content: `Hi${profile?.name ? ` ${profile.name.split(" ")[0]}` : ""}! I'm Twiggy Genie. I can search safe restaurants in ${profile?.city || "your city"}, check menus, manage your cart, preview orders with real delivery ETA, and track your deliveries live right here. What are you craving?`,
+    traces: [],
+    recommendations: [],
+    preview: null,
+  };
+}
+
+function loadSavedChat(userId, profile) {
+  const key = chatStorageKey(userId);
+  if (key) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.messages) && parsed.messages.length > 0) {
+          return {
+            messages: parsed.messages.slice(-60),
+            history: Array.isArray(parsed.history) ? parsed.history.slice(-12) : [],
+            genieState: parsed.genieState || null,
+          };
+        }
+      }
+    } catch {
+      // Ignore corrupt storage and start fresh.
+    }
+  }
+  return {
+    messages: [buildWelcomeMessage(profile)],
+    history: [],
+    genieState: null,
+  };
+}
+
 export default function GenieChat({
   profile,
   activeOrderId,
@@ -235,27 +275,49 @@ export default function GenieChat({
   onAddDish,
   busyDish,
 }) {
-  const [messages, setMessages] = useState([
-    {
-      role: "assistant",
-      content: `Hi${profile?.name ? ` ${profile.name.split(" ")[0]}` : ""}! I'm Twiggy Genie. I can search safe restaurants in ${profile?.city || "your city"}, check menus, manage your cart, preview orders with real delivery ETA, and track your deliveries live right here. What are you craving?`,
-      traces: [],
-      recommendations: [],
-      preview: null,
-    },
-  ]);
+  const initialChat = loadSavedChat(profile?.id, profile);
+  const [messages, setMessages] = useState(initialChat.messages);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [statusText, setStatusText] = useState("");
   const [activeTool, setActiveTool] = useState(null);
   const [liveTraces, setLiveTraces] = useState([]);
   const [streamingText, setStreamingText] = useState("");
-  const [genieState, setGenieState] = useState(null);
-  const [history, setHistory] = useState([]);
+  const [genieState, setGenieState] = useState(initialChat.genieState);
+  const [history, setHistory] = useState(initialChat.history);
   const [error, setError] = useState("");
   const [usualPrompt, setUsualPrompt] = useState(null);
   const [trackedOrderId, setTrackedOrderId] = useState(activeOrderId || null);
+  const loadedUserIdRef = useRef(profile?.id || null);
   const chatWindowRef = useRef(null);
+
+  // Restore saved chat once profile loads (or if user switches accounts).
+  useEffect(() => {
+    if (!profile?.id || loadedUserIdRef.current === profile.id) return;
+    loadedUserIdRef.current = profile.id;
+    const saved = loadSavedChat(profile.id, profile);
+    setMessages(saved.messages);
+    setHistory(saved.history);
+    setGenieState(saved.genieState);
+  }, [profile]);
+
+  // Persist chat per user whenever messages/history/state change.
+  useEffect(() => {
+    const key = chatStorageKey(profile?.id);
+    if (!key) return;
+    try {
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          messages: messages.slice(-60),
+          history: history.slice(-12),
+          genieState,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors cleanly.
+    }
+  }, [profile?.id, messages, history, genieState]);
 
   // Sync active order ID placed outside chat
   useEffect(() => {
@@ -491,6 +553,10 @@ export default function GenieChat({
   };
 
   const resetChat = () => {
+    const key = chatStorageKey(profile?.id);
+    if (key) {
+      window.localStorage.removeItem(key);
+    }
     setMessages([
       {
         role: "assistant",
