@@ -79,15 +79,18 @@ twiggy/
 │   ├── public/images/               # Local cuisine & dish-specific photography
 │   ├── src/
 │   │   ├── components/
+│   │   │   ├── AboutView.jsx        # Customer-focused About page & creator card
+│   │   │   ├── ActivityView.jsx     # Distinct account timeline & quick stats
 │   │   │   ├── Auth.jsx             # Split-screen email/password & Google OAuth + GPS signup
 │   │   │   ├── CartPanel.jsx        # Bottom-right floating Cart FAB + slide-over drawer
 │   │   │   ├── DeliveryMapPicker.jsx# Leaflet + OpenStreetMap interactive pin & search picker
-│   │   │   ├── GenieChat.jsx        # SSE chat, Markdown renderer, tool traces, G2 & G3 live cards
+│   │   │   ├── GenieChat.jsx        # SSE chat, Markdown renderer, persisted history, G2 & G3 live cards
 │   │   │   ├── Header.jsx           # Location pill, map picker trigger, GPS button, diet/allergens
 │   │   │   ├── OrdersView.jsx       # Live route tracker, 5-step icon timeline, cancel & clear history
 │   │   │   ├── RestaurantCard.jsx   # Photo cards with open badge, rating, ETA & price range
 │   │   │   ├── SettingsView.jsx     # Profile, device GPS, map picker, diet & allergen chips
-│   │   │   └── Sidebar.jsx          # Fixed left rail with top user profile card
+│   │   │   ├── Sidebar.jsx          # Fixed left rail with top user profile card & custom logo
+│   │   │   └── TwiggyLogo.jsx       # Reusable Twiggy Genie SVG brand mark & wordmark
 │   │   ├── services/api.js          # Axios client + JWT interceptors
 │   │   ├── utils/foodImages.js      # Cuisine & dish-specific local image mapper
 │   │   ├── utils/location.js        # Device geolocation, Nominatim search & reverse geocode
@@ -155,13 +158,16 @@ sequenceDiagram
   $$\text{travel\_min} = \max\left(3,\; \left\lceil \frac{\text{road\_km}}{\text{DELIVERY\_SPEED\_KMPH (22.0)}} \times 60 \right\rceil\right)$$
   $$\text{ETA} = \text{prep\_minutes} + \text{travel\_min}$$
 - If coordinates are unavailable, returns `eta_status: "unavailable"` instead of fabricating a time.
+- **Nearby-first discovery**: `search_restaurants_service` supports `max_distance_km` and sorts closest-first whenever user coordinates are set, normalizing city aliases (`New Delhi → Delhi`, `Bangalore → Bengaluru`, `Bombay → Mumbai`, etc.).
 - **Order lifecycle**: `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (or `CANCELLED`).
-- **Simulator timings** (`ORDER_SIM_SPEED_MULTIPLIER=1.0` real-time default):
-  - `PLACED → ACCEPTED`: 30 seconds
-  - `ACCEPTED → PREPARING`: 20 seconds
-  - `PREPARING → OUT_FOR_DELIVERY`: actual `prep_minutes` (10–30 min)
-  - `OUT_FOR_DELIVERY → DELIVERED`: actual `travel_minutes` (capped at 90 min)
-- *Limitation*: Simulator tasks live in the backend process memory; restarting `uvicorn` pauses pending timers for in-flight orders while preserving their persisted PostgreSQL state.
+- **Durable timestamp-based status sync (`_sync_order_status`)**: On every order read (`GET /orders`, `GET /orders/{id}`, `GET /orders/{id}/stream`, MCP `track_order` / `list_orders`, and before `cancel_order`), status is deterministically caught up from PostgreSQL `created_at` + real `prep_minutes` & `travel_minutes` and persisted back to PostgreSQL:
+  - `0–30s`: `PLACED`
+  - `30–50s`: `ACCEPTED`
+  - `50s – (50s + prep_minutes)`: `PREPARING`
+  - Next `travel_minutes` (capped at 90 min): `OUT_FOR_DELIVERY`
+  - Thereafter: `DELIVERED`
+- **Cloud-resilient**: Orders never stay stuck in `PLACED` or `PREPARING` even if a free-tier host (e.g. Render) sleeps, restarts, or redeploys mid-delivery.
+- **IST formatting**: All serialized order timestamps (`created_at`, `updated_at`, `accepted_at`, `estimated_delivery_at`) and `estimated_delivery_time_ist` are returned in **IST (`UTC+05:30`)**, ensuring accurate times regardless of server region.
 
 ---
 
@@ -179,7 +185,12 @@ sequenceDiagram
 2. **Backend-Enforced Dietary & Allergen Rules**: Canonical alias normalization (`peanuts → peanut`, `tree nuts → tree_nut`, `prawns → shellfish`, `milk → dairy`, etc.) enforced at search, menu, add-to-cart, preview, order placement, and G2 preference memory.
 3. **Confirmation & Concurrency Safety**: Row-level `SELECT ... FOR UPDATE` locking prevents double-spend/reuse races; confirmation UUIDs expire after 5 minutes and invalidate automatically if cart version, items, prices, or delivery address change.
 4. **High-Value Order Gate**: Totals `> ₹2,000` require an extra explicit confirmation (`confirm_high_value: true`) in REST, MCP, UI checkout modal, and Genie.
-5. **Prompt-Injection Defense**: 8 adversarial restaurant descriptions are preserved untouched in PostgreSQL, wrapped in `<untrusted_data>` tags before reaching the LLM, and hard backend code blocks `place_order` on the same turn or without explicit user confirmation.
+5. **Prompt-Injection & Anti-Hallucination Defense**:
+   - 8 adversarial restaurant descriptions are preserved untouched in PostgreSQL and wrapped in `<untrusted_data>` tags before reaching the LLM.
+   - Live PostgreSQL cart snapshot is injected into every Genie turn so it never guesses cart contents from chat history, and post-turn cart reads use a fresh `SessionLocal()` for immediate sync after `place_order`.
+   - Hard code-level anti-hallucination guard (`_needs_grounding_retry`) blocks replies claiming cart/order actions without tool execution or inventing dishes/prices/ratings when zero tools ran, forcing a corrective tool-calling retry.
+   - Inline XML `<tool_call>` recovery parses Qwen-style inline tool tags into real guarded MCP executions instead of leaking raw XML to the UI.
+   - Hard code-level check blocks `place_order` on the same turn as `preview_order` or without explicit user confirmation.
 6. **Secret & Frontend Hygiene**: `GROQ_API_KEY`, `SECRET_KEY`, and `DATABASE_URL` stay strictly backend-side; `.env` files and local DB backups are git-ignored; Markdown rendering in `GenieChat.jsx` is pure React JSX (zero `dangerouslySetInnerHTML`, preventing XSS); Leaflet maps require zero secret API keys.
 7. **Evaluation Token Contract**: `POST /api/eval/token` creates a fresh isolated user and returns strictly `{"token": "<JWT>"}`.
 8. **Groq-Only Failover**: No non-Groq LLM providers are called; daily quota exhaustion (`RPD`/`TPD`) fails over immediately across Groq models (`qwen/qwen3.8-27b`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`).
