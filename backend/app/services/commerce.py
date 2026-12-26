@@ -945,8 +945,74 @@ def place_order_service(
     }
 
 
+def _sync_order_status(db: Session, order: Order, timing: dict) -> None:
+    """Catch up order status from elapsed time since created_at.
+
+    Because cloud free tiers (e.g. Render) sleep or restart and kill in-memory
+    asyncio timers, syncing status deterministically from PostgreSQL timestamps
+    guarantees orders NEVER stay stuck in PLACED/PREPARING forever.
+    """
+    if order.status in TERMINAL_STATUSES or order.created_at is None:
+        return
+
+    created_utc = order.created_at
+    if created_utc.tzinfo is None:
+        created_utc = created_utc.replace(tzinfo=timezone.utc)
+    else:
+        created_utc = created_utc.astimezone(timezone.utc)
+
+    now_utc = datetime.now(timezone.utc)
+    elapsed_seconds = max(0.0, (now_utc - created_utc).total_seconds())
+    speed = _sim_speed_multiplier()
+
+    t_accept = max(1.0, 30 * speed)
+    t_prep = t_accept + max(1.0, 20 * speed)
+    prep_seconds = max(60, timing["prep_minutes"] * 60)
+    raw_travel = timing["travel_minutes"] if timing["travel_minutes"] is not None else 15
+    travel_seconds = max(60, min(raw_travel, 90) * 60)
+    t_out = t_prep + max(2.0, prep_seconds * speed)
+    t_delivered = t_out + max(2.0, travel_seconds * speed)
+
+    if elapsed_seconds >= t_delivered:
+        target_status = "DELIVERED"
+    elif elapsed_seconds >= t_out:
+        target_status = "OUT_FOR_DELIVERY"
+    elif elapsed_seconds >= t_prep:
+        target_status = "PREPARING"
+    elif elapsed_seconds >= t_accept:
+        target_status = "ACCEPTED"
+    else:
+        target_status = "PLACED"
+
+    order_rank = {
+        "PLACED": 0,
+        "ACCEPTED": 1,
+        "PREPARING": 2,
+        "OUT_FOR_DELIVERY": 3,
+        "DELIVERED": 4,
+    }
+    if order_rank.get(target_status, 0) <= order_rank.get(order.status, 0):
+        return
+
+    restaurant = timing.get("restaurant")
+    if order.status == "PLACED" and (not restaurant or not restaurant.is_open):
+        order.status = "CANCELLED"
+        order.updated_at = now_utc
+        db.commit()
+        db.refresh(order)
+        return
+
+    if order.accepted_at is None and order_rank[target_status] >= 1:
+        order.accepted_at = created_utc + timedelta(seconds=t_accept)
+    order.status = target_status
+    order.updated_at = now_utc
+    db.commit()
+    db.refresh(order)
+
+
 def _serialize_order(db: Session, order: Order, user: User | None = None) -> dict:
     timing = _order_timing(db, order, user)
+    _sync_order_status(db, order, timing)
     restaurant = timing["restaurant"]
     items = timing["items"]
     total_eta_min = timing["estimated_delivery_minutes"]
@@ -1020,6 +1086,8 @@ def cancel_order_service(db: Session, user: User, order_id: int) -> dict:
     )
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
+    # Sync elapsed status first so cancellation checks match real elapsed time.
+    _sync_order_status(db, order, _order_timing(db, order, user))
     if order.status == "CANCELLED":
         raise HTTPException(status_code=400, detail="Order is already cancelled")
     if order.status not in CANCELLABLE_STATUSES:
