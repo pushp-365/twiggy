@@ -2169,6 +2169,13 @@
   color: var(--twiggy-orange);
 }
 
+.suggestion-chip.usual-chip {
+  background: #fff1dc;
+  border-color: #f6bf7c;
+  color: #9a4408;
+  font-weight: 700;
+}
+
 .genie-chat-window {
   flex: 1;
   min-height: 0;

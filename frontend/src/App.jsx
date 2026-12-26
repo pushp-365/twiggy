@@ -729,11 +729,13 @@ export default function App() {
         {page === "genie" && (
           <GenieChat
             profile={profile}
+            activeOrderId={latestActiveOrder?.order_id || null}
             onCartChange={setCart}
             onOrderPlaced={(order) => {
-              flash(`Order #${order.order_id} placed! Watch live tracking on My Orders.`);
+              flash(`Order #${order.order_id} placed! Live updates will appear in chat.`);
               loadOrders();
             }}
+            onOrderUpdate={() => loadOrders()}
             onAddDish={addToCart}
             busyDish={busyDish}
           />

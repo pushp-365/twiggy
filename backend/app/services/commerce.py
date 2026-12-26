@@ -1029,3 +1029,102 @@ def delete_past_order_service(db: Session, user: User, order_id: int) -> dict:
     db.delete(order)
     db.commit()
     return {"deleted_order_id": order_id, "message": f"Order #{order_id} removed from history"}
+
+
+# ---------------------------------------------------------------------------
+# G2: Preference Memory from Past Orders (diet & allergen re-checked!)
+# ---------------------------------------------------------------------------
+
+def get_user_preference_memory(db: Session, user: User, limit: int = 5) -> dict:
+    """Summarize the user's most-ordered safe dishes & restaurants from past orders.
+
+    Every past dish is re-validated against the user's CURRENT dietary and
+    allergen rules so changing preferences never resurrects an unsafe "usual".
+    """
+    rows = (
+        db.query(Order, OrderItem, Dish, Restaurant)
+        .join(OrderItem, OrderItem.order_id == Order.id)
+        .join(Dish, OrderItem.dish_id == Dish.id)
+        .join(Restaurant, Dish.restaurant_id == Restaurant.id)
+        .filter(Order.user_id == user.id, Order.status != "CANCELLED")
+        .order_by(Order.created_at.desc())
+        .all()
+    )
+    if not rows:
+        return {
+            "has_history": False,
+            "favorite_dishes": [],
+            "favorite_restaurants": [],
+            "usual_suggestion": None,
+            "summary_text": "No past orders yet.",
+        }
+
+    dish_stats: dict[str, dict] = {}
+    rest_stats: dict[str, dict] = {}
+
+    for order, item, dish, restaurant in rows:
+        # Enforce current safety rules strictly — never recommend unsafe past items.
+        if not dish_is_allowed(dish, user):
+            continue
+
+        d_entry = dish_stats.setdefault(
+            dish.id,
+            {
+                "dish_id": dish.id,
+                "dish_name": dish.name,
+                "restaurant_id": restaurant.id,
+                "restaurant_name": restaurant.name,
+                "price": float(dish.price),
+                "order_count": 0,
+                "total_qty": 0,
+                "is_open": bool(restaurant.is_open),
+            },
+        )
+        d_entry["order_count"] += 1
+        d_entry["total_qty"] += int(item.quantity or 1)
+
+        r_entry = rest_stats.setdefault(
+            restaurant.id,
+            {
+                "restaurant_id": restaurant.id,
+                "restaurant_name": restaurant.name,
+                "cuisine": restaurant.cuisine,
+                "order_count": 0,
+                "is_open": bool(restaurant.is_open),
+            },
+        )
+        r_entry["order_count"] += 1
+
+    fav_dishes = sorted(
+        dish_stats.values(),
+        key=lambda x: (x["order_count"], x["total_qty"]),
+        reverse=True,
+    )[:limit]
+    fav_rests = sorted(
+        rest_stats.values(),
+        key=lambda x: x["order_count"],
+        reverse=True,
+    )[:limit]
+
+    if not fav_dishes:
+        return {
+            "has_history": False,
+            "favorite_dishes": [],
+            "favorite_restaurants": [],
+            "usual_suggestion": None,
+            "summary_text": "No past orders match your current dietary/allergen settings.",
+        }
+
+    top = fav_dishes[0]
+    usual_suggestion = f"Order my usual {top['dish_name']} from {top['restaurant_name']}"
+    summary_parts = [
+        f"{d['dish_name']} ({d['restaurant_name']}, ordered {d['order_count']}x, ₹{d['price']:.0f})"
+        for d in fav_dishes[:3]
+    ]
+    return {
+        "has_history": True,
+        "favorite_dishes": fav_dishes,
+        "favorite_restaurants": fav_rests,
+        "usual_suggestion": usual_suggestion,
+        "summary_text": "; ".join(summary_parts),
+    }

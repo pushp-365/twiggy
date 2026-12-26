@@ -227,15 +227,17 @@ function ToolTraceList({ traces, activeTool }) {
 
 export default function GenieChat({
   profile,
+  activeOrderId,
   onCartChange,
   onOrderPlaced,
+  onOrderUpdate,
   onAddDish,
   busyDish,
 }) {
   const [messages, setMessages] = useState([
     {
       role: "assistant",
-      content: `Hi${profile?.name ? ` ${profile.name.split(" ")[0]}` : ""}! I'm Twiggy Genie. I can search safe restaurants in ${profile?.city || "your city"}, check menus, manage your cart, preview orders with real delivery ETA, and track your deliveries. What are you craving?`,
+      content: `Hi${profile?.name ? ` ${profile.name.split(" ")[0]}` : ""}! I'm Twiggy Genie. I can search safe restaurants in ${profile?.city || "your city"}, check menus, manage your cart, preview orders with real delivery ETA, and track your deliveries live right here. What are you craving?`,
       traces: [],
       recommendations: [],
       preview: null,
@@ -250,7 +252,104 @@ export default function GenieChat({
   const [genieState, setGenieState] = useState(null);
   const [history, setHistory] = useState([]);
   const [error, setError] = useState("");
+  const [usualPrompt, setUsualPrompt] = useState(null);
+  const [trackedOrderId, setTrackedOrderId] = useState(activeOrderId || null);
   const chatWindowRef = useRef(null);
+
+  // Sync active order ID placed outside chat
+  useEffect(() => {
+    if (activeOrderId && activeOrderId !== trackedOrderId) {
+      setTrackedOrderId(activeOrderId);
+    }
+  }, [activeOrderId, trackedOrderId]);
+
+  // G2: Fetch safe preference memory ("your usual?") on mount
+  useEffect(() => {
+    const token = getAuthToken();
+    if (!token) return;
+    let cancelled = false;
+    fetch(`${API_BASE_URL}/genie/memory`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.has_history && data.usual_suggestion) {
+          setUsualPrompt(data.usual_suggestion);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.id, profile?.diet, profile?.allergens]);
+
+  // G3: Push live order status updates directly into the Genie chat via SSE
+  useEffect(() => {
+    if (!trackedOrderId) return;
+    const token = getAuthToken();
+    if (!token) return;
+
+    const controller = new AbortController();
+    let seenInitial = false;
+
+    const connect = async () => {
+      try {
+        const resp = await fetch(`${API_BASE_URL}/orders/${trackedOrderId}/stream`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        });
+        if (!resp.ok || !resp.body) return;
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buf = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() || "";
+
+          for (const frame of frames) {
+            const line = frame.trim();
+            if (!line.startsWith("data:")) continue;
+            let ev;
+            try {
+              ev = JSON.parse(line.slice(5).trim());
+            } catch {
+              continue;
+            }
+            if (ev.type !== "order_update") continue;
+            onOrderUpdate?.(ev.order);
+
+            // Push status transition cards directly into chat (skip duplicate initial state)
+            if (!seenInitial) {
+              seenInitial = true;
+              continue;
+            }
+            setMessages((prev) => [
+              ...prev,
+              {
+                role: "assistant",
+                content: `**Live update — Order #${ev.order_id}:** ${ev.message}`,
+                order: ev.order,
+                isLiveUpdate: true,
+              },
+            ]);
+            if (ev.status === "DELIVERED" || ev.status === "CANCELLED") {
+              setTrackedOrderId(null);
+              return;
+            }
+          }
+        }
+      } catch {
+        // Stream aborted on unmount/order switch — safe to ignore.
+      }
+    };
+
+    connect();
+    return () => controller.abort();
+  }, [trackedOrderId, onOrderUpdate]);
 
   useEffect(() => {
     const el = chatWindowRef.current;
@@ -345,7 +444,12 @@ export default function GenieChat({
             setGenieState(event.state || null);
             setHistory(event.history || []);
             if (event.cart) onCartChange?.(event.cart);
-            if (event.order) onOrderPlaced?.(event.order);
+            if (event.order) {
+              onOrderPlaced?.(event.order);
+              if (event.order.order_id) {
+                setTrackedOrderId(event.order.order_id);
+              }
+            }
 
             setMessages((prev) => [
               ...prev,
@@ -413,6 +517,17 @@ export default function GenieChat({
       </div>
 
       <div className="genie-suggestions">
+        {usualPrompt && (
+          <button
+            key={usualPrompt}
+            type="button"
+            className="suggestion-chip usual-chip"
+            disabled={busy}
+            onClick={() => sendMessage(usualPrompt)}
+          >
+            <Sparkles size={12} /> {usualPrompt}
+          </button>
+        )}
         {SUGGESTIONS.map((prompt) => (
           <button
             key={prompt}

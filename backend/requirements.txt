@@ -1,51 +1,50 @@
 # =========================
 # Web Backend
 # =========================
-fastapi
-uvicorn[standard]
-python-multipart
-itsdangerous
+fastapi==0.162.5
+uvicorn[standard]==0.54.0
+python-multipart==0.0.32
+itsdangerous==2.2.0
+starlette==1.7.0
 
 # =========================
 # Database
 # =========================
-sqlalchemy
-psycopg[binary]
-alembic
+SQLAlchemy==2.0.59
+psycopg[binary]==3.3.11
+alembic==1.20.1
 
 # =========================
 # Validation & Configuration
 # =========================
-pydantic
-pydantic-settings
-python-dotenv
+pydantic==2.14.4
+pydantic-settings==2.15.0
+python-dotenv==1.2.4
+email-validator==2.4.0
 
 # =========================
 # Authentication & Security
 # =========================
-python-jose[cryptography]
-passlib[bcrypt]
-bcrypt
-authlib
+python-jose[cryptography]==3.5.0
+passlib[bcrypt]==1.9.6
+bcrypt==5.1.0
+Authlib==1.9.12
 
 # =========================
 # MCP Server (Streamable HTTP + stdio)
 # =========================
-mcp
+mcp==2.3.0
+sse-starlette==3.5.1
 
 # =========================
-# HTTP & Async
+# HTTP Clients (Groq API & MCP)
 # =========================
-httpx
-requests
+httpx==0.29.0
+httpx2==2.14.0
+requests==2.34.2
 
 # =========================
 # Testing
 # =========================
-pytest
-pytest-asyncio
-
-# =========================
-# Utilities
-# =========================
-email-validator
+pytest==9.2.0
+pytest-asyncio==1.5.0

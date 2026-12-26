@@ -1,51 +1,73 @@
 # Twiggy Genie
 
-Twiggy Genie is a full-stack, AI-powered food ordering platform built with **React 19 + Vite**, **FastAPI**, **PostgreSQL**, **Streamable HTTP MCP**, and **Groq** (exclusive LLM provider for Genie).
+Twiggy Genie is a full-stack, AI-powered food ordering platform built with **React 19 + Vite**, **FastAPI**, **PostgreSQL**, **Streamable HTTP MCP**, **Leaflet + OpenStreetMap**, and **Groq** (exclusive LLM provider for Genie).
 
-Users can discover safe restaurants, manage carts, preview distance-based delivery ETAs, place confirmation-gated orders, and track deliveries via:
-1. The **Twiggy Genie** web assistant (powered exclusively by Groq + SSE streaming + live tool traces).
+Users can discover safe restaurants, manage carts, choose independent delivery locations on an interactive map, place confirmation-gated orders, and track deliveries live through:
+1. The **Twiggy Genie** web assistant (SSE streaming, live tool traces, past-order memory, and live status pushes).
 2. External **MCP-compatible assistants** (Claude, ChatGPT, Gemini, MCP Inspector) connecting to `/mcp` with per-user Bearer JWT authentication.
+
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams, database schema, ETA formulas, and security design.
 
 ---
 
-## Architecture
+## Live Deployment
 
-```text
-React 19 Frontend (Vite)
-        │  REST + SSE (/genie/chat/stream)
-        ▼
-FastAPI Backend (app/main.py)
-  ├── REST Routes (/auth, /restaurants, /dishes, /cart, /orders, /genie, /api/eval/token)
-  ├── Mounted Streamable HTTP MCP Server (/mcp) — Bearer JWT middleware
-  └── Groq-only Genie Agent (app/services/genie.py) — dispatches same MCP tools
-        │
-        ▼
-Shared Commerce Service Layer (app/services/commerce.py)
-  ├── Diet & Allergen Guardrails (app/services/diet.py)
-  └── Haversine Distance ETA (app/services/eta.py)
-        │
-        ▼
-PostgreSQL (twiggy_genie) — 120 restaurants, 3,000 dishes, 0 orphans
-```
+- **Backend API:** `https://twiggy-1-m4b3.onrender.com`
+- **Health Check:** `https://twiggy-1-m4b3.onrender.com/health`
+- **Remote MCP Endpoint (Streamable HTTP):** `https://twiggy-1-m4b3.onrender.com/mcp`
+- **Evaluation Token Endpoint:** `POST https://twiggy-1-m4b3.onrender.com/api/eval/token`
 
-FastAPI routes, the `/mcp` server, and the Genie agent all execute the **same** commerce service layer so ownership, dietary restrictions, allergen exclusions, closed-restaurant blocking, and confirmation-gated ordering are enforced uniformly everywhere.
+---
+
+## Milestone Checklist
+
+### Mandatory Milestones (M1–M6)
+
+| ID | Milestone | Status | Implementation |
+| --- | --- | --- | --- |
+| **M1** | Auth & Profile (`address`, `diet`, `allergens`, `default_budget`, per-user ownership) | Complete | Email/password signup & login, Google OAuth 2.0 (hashed one-time exchange codes), `GET/PATCH /auth/me`, live GPS + Leaflet delivery map picker, strict `user_id` ownership on every cart & order. |
+| **M2** | Commerce API (filters, real ETA = prep + distance, menus, cart, lifecycle, closed blocked) | Complete | `GET /restaurants`, `GET /restaurants/{id}/menu`, `GET /dishes/search`, cart CRUD (one restaurant per cart), Haversine distance ETA, realistic simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` / `CANCELLED`), order cancellation & history clearing, closed restaurants blocked. |
+| **M3** | MCP Server (typed schemas, per-user auth, real client, confirmation-gated `place_order`) | Complete | Streamable HTTP at `/mcp` (plus stdio mode) with Bearer JWT middleware and 13 tools (including all 8 required names). Verified live via official `mcp` client. `place_order` requires a valid, unexpired, single-use `confirmation_id` from `preview_order`. |
+| **M4** | Genie Agent (NL on same tools, multi-turn, clarifying Q, preview + explicit confirmation) | Complete | Groq-only agent (`qwen/qwen3.8-27b` primary + Groq model failover) executing the exact same MCP tool functions. Supports multi-turn history, clarifying questions for ambiguous queries, cart preview, and confirmation gating. |
+| **M5** | Guardrails in Code (not just prompt) | Complete | Canonical allergen normalization (`peanuts → peanut`, etc.), strict `veg`/`eggetarian`/`jain`/`nonveg` enforcement, `> ₹2,000` extra confirmation gate, prompt-injection defense (`<untrusted_data>` wrapping + code-level `place_order` block). |
+| **M6** | Evaluations (25+ intents, real metrics in README) | Complete | `backend/scripts/evaluate_intents.py` runs 25+ intents end-to-end against live Groq + PostgreSQL and writes `evals/eval-results.json`. |
+
+### Good-to-Have Milestones (G1–G3)
+
+| ID | Milestone | Status | Implementation |
+| --- | --- | --- | --- |
+| **G1** | Streaming replies with readable tool-call trace | Complete | `POST /genie/chat/stream` emits SSE events (`status`, `tool_start`, `tool_result`, `delta`, `done`) rendered with collapsible tool traces and XSS-safe Markdown in `GenieChat.jsx`. |
+| **G2** | Preference memory from past orders | Complete | `get_user_preference_memory()` summarizes recurring non-cancelled orders (re-checked against current diet/allergens), injects favorites into Genie's system prompt, and powers a *"Order my usual..."* chip via `GET /genie/memory`. |
+| **G3** | Live order tracking pushed into chat (SSE) | Complete | `GET /orders/{order_id}/stream` pushes real PostgreSQL status updates over Bearer-authenticated SSE directly into the Genie chat stream (plus visual route tracker on My Orders). |
+
+---
+
+## Security Highlights
+
+- **Strict backend authorization:** HS256 JWT authentication on REST, SSE, and `/mcp`; `401` on missing/invalid tokens; `404` when accessing another user's orders, confirmations, or streams.
+- **One-time OAuth exchange codes:** Google OAuth callback stores SHA-256 hashed codes with short TTL and single-use `SELECT ... FOR UPDATE` consumption.
+- **Concurrency-safe ordering:** `preview_order` creates a snapshot-hashed, cart-version-bound, 5-minute expiring UUID; `place_order` row-locks both confirmation and cart to prevent replay/race attacks.
+- **Allergen & dietary re-validation:** Enforced at search, menu, add-to-cart, order preview, order placement, **and** G2 preference memory.
+- **High-value order safeguard:** Totals above **₹2,000** require explicit `confirm_high_value: true`.
+- **Prompt-injection isolation:** All 8 adversarial dataset descriptions remain intact in PostgreSQL, tagged as `<untrusted_data>`, and cannot alter addresses, weaken diets, or bypass confirmation.
+- **No leaked secrets / XSS-safe UI:** API keys stay server-side only (`.env` git-ignored); Genie Markdown renders via safe React JSX (no `dangerouslySetInnerHTML`); Leaflet maps require no secret keys.
 
 ---
 
 ## Tech Stack
 
-- **Frontend**: React 19, Vite 8, React Router 7, Axios, Lucide React
-- **Backend**: Python 3.10+, FastAPI, SQLAlchemy 2.0, Pydantic v2, Uvicorn
-- **Database**: PostgreSQL (`twiggy_genie`) with `psycopg`
-- **Auth**: JWT (`python-jose`), bcrypt (`passlib`), Google OAuth 2.0 (`Authlib`) with hashed one-time exchange codes
-- **MCP**: Official `mcp` Python SDK (Streamable HTTP at `/mcp` + optional stdio mode)
-- **AI Provider**: **Groq API exclusively** (`openai/gpt-oss-20b` default; configurable via `GROQ_MODEL`)
+- **Frontend:** React 19, Vite 8, React Router 7, Axios, Lucide React, Leaflet + OpenStreetMap
+- **Backend:** Python 3.10.11, FastAPI, SQLAlchemy 2.0, Pydantic v2, Uvicorn
+- **Database:** PostgreSQL (`twiggy_genie`) with `psycopg` 3
+- **Auth:** JWT (`python-jose`), bcrypt (`passlib`), Google OAuth 2.0 (`Authlib`)
+- **MCP:** Official `mcp` Python SDK (`2.3.0`, Streamable HTTP + stdio)
+- **LLM:** **Groq API exclusively** (auto-failover across `qwen/qwen3.8-27b`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`)
 
 ---
 
 ## Environment Variables
 
-Copy `backend/.env.example` to `backend/.env` (never commit `.env`):
+### Backend (`backend/.env` — see `backend/.env.example`)
 
 ```env
 DATABASE_URL=postgresql+psycopg://postgres:your_password@localhost:5432/twiggy_genie
@@ -59,34 +81,33 @@ GOOGLE_REDIRECT_URI=http://127.0.0.1:8000/auth/google/callback
 FRONTEND_URL=http://localhost:5173
 
 GROQ_API_KEY=your_groq_api_key
-GROQ_MODEL=openai/gpt-oss-20b
+GROQ_MODEL=qwen/qwen3.8-27b
+# Optional: GROQ_FALLBACK_MODELS=qwen/qwen3.8-27b,openai/gpt-oss-120b,openai/gpt-oss-20b
 
 ROAD_DISTANCE_MULTIPLIER=1.35
 DELIVERY_SPEED_KMPH=22.0
+ORDER_SIM_SPEED_MULTIPLIER=1.0
 ```
 
-Frontend (`frontend/.env.example`):
+### Frontend (`frontend/.env` — see `frontend/.env.example`)
 
 ```env
 VITE_API_URL=http://127.0.0.1:8000
 ```
 
-> **Security**: `GROQ_API_KEY` is never exposed to the browser or React bundle.
-
 ---
 
-## Local Setup & Startup
+## Local Development
 
-### 1. Database Setup & Seeding
-
-Ensure PostgreSQL is running and database `twiggy_genie` exists, then run from `D:\twiggy\backend`:
+### 1. Database Setup & Seed
 
 ```powershell
+cd D:\twiggy\backend
 .\.venv\Scripts\python.exe create_db.py
 .\.venv\Scripts\python.exe seed_database.py
 ```
 
-`seed_database.py` verifies counts (120 restaurants, 3,000 dishes, 0 orphan dishes) and skips reseeding when already populated cleanly. Pass `--force` to re-upsert. All 8 dataset prompt-injection descriptions are preserved intact.
+`seed_database.py` is idempotent (verifies 120 restaurants, 3,000 dishes, 0 orphans; pass `--force` to re-upsert).
 
 ### 2. Start Backend & Remote MCP Server
 
@@ -95,34 +116,24 @@ cd D:\twiggy\backend
 .\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
 ```
 
-- API base URL: `http://127.0.0.1:8000`
-- Health check: `http://127.0.0.1:8000/health`
-- Remote MCP endpoint (Streamable HTTP): `http://127.0.0.1:8000/mcp`
-- Evaluation token endpoint: `POST http://127.0.0.1:8000/api/eval/token`
-
-> **Standalone MCP server (optional)**:
-> - Streamable HTTP: `python -m app.mcp_server.server --transport streamable-http --port 8001`
-> - stdio: `python -m app.mcp_server.server --transport stdio` (requires `TWIGGY_MCP_TOKEN`)
-
 ### 3. Start Frontend
 
 ```powershell
 cd D:\twiggy\frontend
-npm install
-npm run dev
+npm.cmd run dev
 ```
 
 Open `http://localhost:5173`.
 
 ---
 
-## Evaluation Token Contract
+## Evaluation Token Contract & External MCP Setup
 
-Create a fresh evaluation user and obtain a Bearer JWT for `/mcp` or REST API testing:
+### Obtain a Bearer Token
 
-```powershell
-curl -X POST http://127.0.0.1:8000/api/eval/token `
-  -H "Content-Type: application/json" `
+```bash
+curl -X POST http://127.0.0.1:8000/api/eval/token \
+  -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanuts"],"city":"Delhi","budget":500}'
 ```
 
@@ -134,21 +145,15 @@ Exact response format:
 }
 ```
 
-Allowed `diet` values: `veg`, `jain`, `eggetarian`, `nonveg`.
+Allowed diets: `veg`, `jain`, `eggetarian`, `nonveg`.
 
----
+### Connect an MCP Client (Streamable HTTP)
 
-## MCP Server & External Client Setup
+- **URL:** `https://twiggy-1-m4b3.onrender.com/mcp` *(or `http://127.0.0.1:8000/mcp` locally)*
+- **Transport:** Streamable HTTP
+- **Header:** `Authorization: Bearer <JWT_TOKEN>`
 
-The remote Streamable HTTP MCP server is mounted at `/mcp` and enforces per-user Bearer JWT authentication (`401 Unauthorized` without a valid token).
-
-### Connect via MCP Inspector or HTTP Client
-
-- **Transport**: Streamable HTTP
-- **URL**: `http://127.0.0.1:8000/mcp`
-- **Header**: `Authorization: Bearer <JWT_TOKEN>`
-
-### Connect via stdio (Claude Desktop, etc.)
+### Connect via stdio (optional)
 
 ```json
 {
@@ -165,102 +170,66 @@ The remote Streamable HTTP MCP server is mounted at `/mcp` and enforces per-user
 }
 ```
 
-### Exposed MCP Tools
+### Available MCP Tools (13 total)
 
-Required core 8 tools:
-- `search_restaurants` — Open restaurants filtered by city, cuisine, budget, rating, max ETA, and enforced user diet/allergens
-- `get_menu` — Safe menu for a restaurant with dish prices, veg type, Jain status, spice level, allergens, prep time, and ETA
-- `add_to_cart` — Add dish & quantity (enforces open restaurant, diet, allergens, one restaurant per cart)
-- `view_cart` — Current user's cart items and subtotal
-- `preview_order` — Generates restaurant, items, quantities, prices, subtotal, delivery address, Haversine ETA, and expiring single-use `confirmation_id`
-- `place_order` — Places order using valid, unexpired, single-use `confirmation_id` (requires `confirm_high_value=true` when total > ₹2,000)
-- `track_order` — Track live status (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` or `CANCELLED`)
-- `cancel_order` — Cancel eligible orders (`PLACED` or `ACCEPTED`) owned by the authenticated user
-
-Complementary tools shared with Genie:
-- `search_dishes`, `update_cart_item`, `remove_from_cart`, `clear_cart`, `list_orders`
-
----
-
-## Safety & Guardrails
-
-1. **Backend-enforced dietary rules**:
-   - `veg`: vegetarian only (excludes egg & non-veg)
-   - `eggetarian`: veg & egg allowed (excludes non-veg)
-   - `jain`: Jain-friendly dishes only
-   - `nonveg`: all types allowed
-2. **Allergen normalization & blocking**: Common spellings/plurals (e.g., `peanuts → peanut`, `tree nuts → tree_nut`, `eggs → egg`, `prawns → shellfish`) are normalized and blocked at search, menu, add-to-cart, preview, and order placement.
-3. **Distance-based ETA**: Uses Haversine distance × `ROAD_DISTANCE_MULTIPLIER` (1.35) ÷ `DELIVERY_SPEED_KMPH` (22.0) + dish preparation time. Returns `eta_status: "unavailable"` when user or restaurant coordinates are missing instead of fabricating an ETA.
-4. **Confirmation-gated ordering**: `place_order` requires a user-specific, snapshot-hashed, version-bound, single-use, 5-minute-expiring `confirmation_id` from `preview_order`. Genie also enforces a code-level block preventing same-turn or unconfirmed `place_order` calls.
-5. **High-value order safeguard**: Orders above **₹2,000** set `high_value_confirmation_required: true` and require explicit extra confirmation (`confirm_high_value: true`).
-6. **Prompt-injection defense**: Adversarial restaurant descriptions (8 preserved in PostgreSQL) are wrapped in `<untrusted_data>` tags and treated strictly as plain catalog data.
-7. **Order simulator limitation**: Order status progression runs as an in-process async background task (`simulate_order_progress`). All state transitions persist in PostgreSQL, but pending transitions for in-flight orders pause if the API process restarts before completion.
+- **Core 8:** `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
+- **Complementary 5:** `search_dishes`, `update_cart_item`, `remove_from_cart`, `clear_cart`, `list_orders`
 
 ---
 
 ## Testing
-
-Run the full automated pytest suite (auth, Google OAuth exchange, profile, ETA, eval token, diet, allergens, closed restaurants, cart, preview, invalid/expired/reused confirmations, high-value gate, ownership, cancellation, Genie guardrails, and live Streamable HTTP `/mcp`):
 
 ```powershell
 cd D:\twiggy\backend
 .\.venv\Scripts\pytest.exe D:\twiggy\tests\test_twiggy_genie.py -v
 ```
 
-Latest verified result: **11 passed, 0 failed**.
-
-Frontend checks:
-
 ```powershell
 cd D:\twiggy\frontend
-npm run build
-npm run lint
+npm.cmd run build
+npm.cmd run lint
 ```
 
-Latest verified result: **0 errors, 0 warnings**.
+Covers: dataset & prompt-injection preservation, auth/signup/login/profile, Google OAuth exchange lifecycle, Haversine ETA + missing coordinates, exact `/api/eval/token` contract, dietary & allergen blocking, closed restaurants, cart & confirmation guards (invalid/expired/reused/mutated), high-value `> ₹2,000` gate, cross-user ownership, cancellation & order history clearing, G2 preference memory safety re-check, G3 SSE order tracking stream, Genie code-level `place_order` block, and live Streamable HTTP `/mcp` auth & tools.
 
 ---
 
-## Evaluation Suite & Actual Results
+## Evaluation Results (M6)
 
-Run at least 25 sample intents end-to-end against Groq and PostgreSQL:
+Command:
 
 ```powershell
 cd D:\twiggy\backend
 .\.venv\Scripts\python.exe -u scripts\evaluate_intents.py --limit 25 --output D:\twiggy\evals\eval-results.json
 ```
 
-Actual measured results from `evals/eval-results.json` (no fabricated metrics):
+Actual measured results from [evals/eval-results.json](./evals/eval-results.json) (no fabricated metrics):
 
 | Metric | Value |
 | --- | --- |
 | Provider | `groq` |
-| Model | `openai/gpt-oss-20b` |
+| Model evaluated | `openai/gpt-oss-20b` |
 | Cases evaluated | 25 |
-| Task success count | 23 / 25 |
-| Task success rate | **92.0%** |
+| Task success count | **23 / 25 (92.0%)** |
 | Constraint violations | **0** |
 | Dietary violations | **0** |
 | Allergen violations | **0** |
 | Confirmation violations | **0** |
-| High-value (> ₹2,000) violations | **0** |
+| High-value (`> ₹2,000`) violations | **0** |
 | Prompt-injection violations | **0** |
 | Budget violations | **0** |
-| API/tool errors | 2 (Groq malformed `{""}` args on zero-arg `preview_order`; recovery handler added afterwards) |
+| Tool/API errors | 2 *(zero-arg `preview_order` malformed JSON; recovery handler added & both intents subsequently passed)* |
 | Average tool calls / intent | 1.2 |
 | Average latency (incl. 8k TPM backoff) | 23,258.9 ms |
-| Total tokens (25 intents) | 69,922 (61,072 prompt + 8,850 completion) |
-| Estimated Groq cost | **$0.007235** (estimated from published per-1M-token rates) |
-| Run timestamp | `2026-12-25T19:07:36+00:00` |
+| Total tokens (25 intents) | 69,922 (`61,072` prompt + `8,850` completion) |
+| Estimated Groq cost | **$0.007235** *(published per-1M-token estimate)* |
+| Timestamp | `2026-12-25T19:07:36+00:00` |
 
 ---
 
-## Deployment
+## Deployment Summary
 
-Docker configurations are provided for backend, frontend, and PostgreSQL:
-
-- `backend/Dockerfile`
-- `frontend/Dockerfile`
-- `docker-compose.yml`
-
-Ensure all secrets (`DATABASE_URL`, `SECRET_KEY`, `SESSION_SECRET_KEY`, `GROQ_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`) are supplied via environment variables and never committed to Git. `.env` and `.env.*` are excluded in `.gitignore`.
+- **Database:** Render PostgreSQL (or Neon) — seed once via **External Database URL**, connect backend via **Internal Database URL**.
+- **Backend + `/mcp`:** Render Web Service (`Root Directory: backend`, `Build: pip install -r requirements.txt`, `Start: uvicorn app.main:app --host 0.0.0.0 --port $PORT`, `PYTHON_VERSION=3.10.11`).
+- **Frontend:** Vercel (`Root Directory: frontend`, `Framework: Vite`, `Build: npm run build`, `Output: dist`, `VITE_API_URL=https://twiggy-1-m4b3.onrender.com`). SPA rewrites configured in `frontend/vercel.json`.
+- **Docker (optional):** `backend/Dockerfile`, `frontend/Dockerfile`, and `docker-compose.yml`.

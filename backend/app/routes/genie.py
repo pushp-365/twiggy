@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.auth.dependencies import get_current_user
 from app.database import get_db
 from app.models import User
+from app.services.commerce import get_user_preference_memory
 from app.services.genie import chat_with_genie, get_genie_recommendations, stream_genie_chat
 
 router = APIRouter(prefix="/genie", tags=["Genie AI"])
@@ -36,6 +37,15 @@ class GenieChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
     state: GenieState | None = None
     history: list[GenieHistoryItem] = Field(default_factory=list)
+
+
+@router.get("/memory")
+def memory(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return safe preference memory derived from the user's past orders (G2)."""
+    return get_user_preference_memory(db, current_user)
 
 
 @router.post("/recommendations")

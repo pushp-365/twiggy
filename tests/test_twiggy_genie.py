@@ -448,6 +448,46 @@ def test_cart_order_confirmations_lifecycle_and_ownership(client):
     assert client.get("/orders", headers=_auth_headers(tok_a)).json() == []
 
 
+def test_g2_preference_memory_and_g3_order_sse_stream(client):
+    tok_a, _ = _create_eval_user(client, diet="nonveg", allergens=[], city="Delhi")
+    tok_b, _ = _create_eval_user(client, diet="veg", allergens=[], city="Delhi")
+    nonveg_dish, _ = _find_dish_in_db(open_only=True, veg_type="nonveg", city="Delhi")
+
+    assert client.post("/cart/add", headers=_auth_headers(tok_a), json={"dish_id": nonveg_dish.id, "quantity": 1}).status_code == 200
+    pv = client.post("/orders/preview", headers=_auth_headers(tok_a)).json()
+    placed = client.post("/orders/place", headers=_auth_headers(tok_a), json={"confirmation_id": pv["confirmation_id"]}).json()
+    oid = placed["order_id"]
+
+    # G2: Memory surfaces the placed dish while user is nonveg
+    mem1 = client.get("/genie/memory", headers=_auth_headers(tok_a)).json()
+    assert mem1["has_history"] is True
+    assert mem1["favorite_dishes"][0]["dish_id"] == nonveg_dish.id
+
+    # G2 safety: After switching to veg, past nonveg dish MUST NOT be suggested!
+    client.patch("/auth/me", headers=_auth_headers(tok_a), json={"diet": "veg"})
+    mem2 = client.get("/genie/memory", headers=_auth_headers(tok_a)).json()
+    assert all(d["dish_id"] != nonveg_dish.id for d in mem2["favorite_dishes"])
+
+    # G3: Order SSE stream blocks non-owner (404)
+    assert client.get(f"/orders/{oid}/stream", headers=_auth_headers(tok_b)).status_code == 404
+
+    # G3: Mark order DELIVERED so stream emits initial status & closes cleanly
+    db = SessionLocal()
+    try:
+        o = db.query(Order).filter(Order.id == oid).first()
+        o.status = "DELIVERED"
+        db.commit()
+    finally:
+        db.close()
+
+    with client.stream("GET", f"/orders/{oid}/stream", headers=_auth_headers(tok_a)) as resp:
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        raw = "".join(resp.iter_text())
+        assert '"type": "order_update"' in raw
+        assert '"status": "DELIVERED"' in raw
+
+
 def test_high_value_order_requires_extra_confirmation(client):
     tok, _ = _create_eval_user(client, diet="veg", city="Pune")
     expensive_dish, _ = _find_dish_in_db(open_only=True, veg_type="veg", min_price=250)
