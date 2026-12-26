@@ -379,7 +379,37 @@ def _build_system_prompt(
         f"6. If order total exceeds ₹{int(HIGH_VALUE_ORDER_THRESHOLD)}, clearly warn the user and ask for EXTRA explicit confirmation before placing.\n"
         "7. Keep replies warm, natural, and very concise (1-3 short sentences). Use ₹ for Indian Rupees and always state delivery times in IST (use estimated_delivery_time_ist when available). Do NOT output markdown tables when listing recommended dishes because the UI already displays rich dish photo cards right below your message.\n"
         "8. You are a food ordering assistant, not a general-purpose chatbot. If the user asks unrelated questions, politely redirect them to food ordering.\n"
+        "9. STRICT GROUNDING: NEVER invent or recall restaurant names, dish names, prices, or ratings from memory. ONLY mention restaurants, dishes, prices, and ratings actually returned by a tool call (or present in the Current live cart / favorites above). NEVER claim you added an item to cart, placed an order, or cancelled an order unless that exact tool returned success in this turn.\n"
     )
+
+
+UNGROUNDED_ACTION_RE = re.compile(
+    r"(i['’]ve added|i have added|added .{0,40} to your cart|order (has been )?placed|placed your order|i['’]ve cancelled|has been cancelled)",
+    re.IGNORECASE,
+)
+UNGROUNDED_CATALOG_RE = re.compile(
+    r"(₹\s*\d+|\d\.\d\s*★|i found |here are (a few|some)|fan favorite|top picks|options from)",
+    re.IGNORECASE,
+)
+
+
+def _needs_grounding_retry(reply: str, tool_traces: list[dict[str, Any]]) -> str | None:
+    """Detect hallucinated catalog listings or false cart/order action claims."""
+    ok_tools = {t["tool"] for t in tool_traces if t.get("ok")}
+    lower = (reply or "").lower()
+
+    if ("added" in lower and "cart" in lower) or "i've added" in lower or "i’ve added" in lower or "i have added" in lower:
+        if not ok_tools.intersection({"add_to_cart", "update_cart_item"}):
+            return "You claimed an item was added to cart without calling add_to_cart. Call search_dishes / add_to_cart right now using ONLY real database dish_ids."
+    if ("order placed" in lower or "order has been placed" in lower or "placed your order" in lower):
+        if "place_order" not in ok_tools:
+            return "You claimed an order was placed without calling place_order. Never claim success without tool execution."
+    if ("has been cancelled" in lower or "i've cancelled" in lower or "i have cancelled" in lower):
+        if "cancel_order" not in ok_tools:
+            return "You claimed an order was cancelled without calling cancel_order."
+    if not tool_traces and UNGROUNDED_CATALOG_RE.search(reply or ""):
+        return "You listed dishes/restaurants/prices without calling any search tool. Call search_dishes or search_restaurants right now and use ONLY real database results."
+    return None
 
 
 def _summarize_tool_result(tool_name: str, result: Any, error: str | None) -> str:
@@ -741,6 +771,7 @@ def stream_genie_chat(
     total_prompt_tokens = 0
     total_completion_tokens = 0
     final_text = ""
+    grounding_retry_used = False
 
     yield {"type": "status", "text": "Understanding your request..."}
 
@@ -770,7 +801,21 @@ def stream_genie_chat(
                     raw_content = stripped_content
 
             if not tool_calls:
-                final_text = _strip_xml_tool_calls(raw_content)
+                candidate_text = _strip_xml_tool_calls(raw_content)
+                reason = _needs_grounding_retry(candidate_text, tool_traces)
+                if reason and not grounding_retry_used and _round + 1 < MAX_TOOL_ROUNDS:
+                    grounding_retry_used = True
+                    logger.info("Anti-hallucination guard triggered retry: %s", reason)
+                    messages.append({"role": "assistant", "content": candidate_text})
+                    messages.append({"role": "system", "content": reason})
+                    continue
+                if reason:
+                    # Never let a false action/catalog claim slip through even after retry.
+                    candidate_text = (
+                        "I couldn't verify that action in the database — let me search our live menu instead. "
+                        "Which dish or cuisine would you like me to look up?"
+                    )
+                final_text = candidate_text
                 break
 
             messages.append({
