@@ -45,6 +45,42 @@ CONFIRMATION_TTL_MINUTES = 5
 CANCELLABLE_STATUSES = {"PLACED", "ACCEPTED"}
 ORDER_LIFECYCLE = ("PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED")
 
+# Render/cloud servers run in UTC; display order timestamps in IST for India users.
+IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
+
+
+def _to_ist(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(IST_TZ)
+
+
+def _format_ist_time(dt: datetime | None) -> str | None:
+    ist = _to_ist(dt)
+    if ist is None:
+        return None
+    return ist.strftime("%I:%M %p").lstrip("0") + " IST"
+
+# Normalize common city name variants returned by GPS reverse geocoding or LLMs.
+CITY_ALIASES: dict[str, str] = {
+    "new delhi": "Delhi",
+    "delhi ncr": "Delhi",
+    "bangalore": "Bengaluru",
+    "bombay": "Mumbai",
+    "madras": "Chennai",
+    "poona": "Pune",
+    "secunderabad": "Hyderabad",
+}
+
+
+def normalize_city_name(city: str | None) -> str | None:
+    if not city or not city.strip():
+        return None
+    cleaned = " ".join(city.strip().split())
+    return CITY_ALIASES.get(cleaned.lower(), cleaned)
+
 
 # ---------------------------------------------------------------------------
 # Order progress simulator (in-process async background task)
@@ -210,7 +246,9 @@ def search_restaurants_service(
         )
 
     if city and city.strip():
-        query = query.filter(Restaurant.city.ilike(city.strip()))
+        norm_city = normalize_city_name(city)
+        if norm_city:
+            query = query.filter(Restaurant.city.ilike(f"%{norm_city}%"))
 
     if cuisine and cuisine.strip():
         query = query.filter(Restaurant.cuisine.ilike(f"%{cuisine.strip()}%"))
@@ -370,7 +408,9 @@ def search_dishes_service(
             Dish.name.ilike(pattern) | Restaurant.cuisine.ilike(pattern)
         )
     if city and city.strip():
-        query = query.filter(Restaurant.city.ilike(city.strip()))
+        norm_city = normalize_city_name(city)
+        if norm_city:
+            query = query.filter(Restaurant.city.ilike(f"%{norm_city}%"))
     if cuisine and cuisine.strip():
         query = query.filter(Restaurant.cuisine.ilike(f"%{cuisine.strip()}%"))
     if veg_type and veg_type.strip():
@@ -904,12 +944,14 @@ def _serialize_order(db: Session, order: Order, user: User | None = None) -> dic
     restaurant = timing["restaurant"]
     items = timing["items"]
     total_eta_min = timing["estimated_delivery_minutes"]
+    created_ist = _to_ist(order.created_at)
+    updated_ist = _to_ist(order.updated_at)
+    accepted_ist = _to_ist(order.accepted_at)
     estimated_delivery_at = None
-    if total_eta_min is not None and order.created_at is not None and order.status not in TERMINAL_STATUSES:
-        base_dt = order.created_at
-        if base_dt.tzinfo is None:
-            base_dt = base_dt.replace(tzinfo=timezone.utc)
-        estimated_delivery_at = base_dt + timedelta(minutes=int(total_eta_min))
+    estimated_delivery_time_ist = None
+    if total_eta_min is not None and created_ist is not None and order.status not in TERMINAL_STATUSES:
+        estimated_delivery_at = created_ist + timedelta(minutes=int(total_eta_min))
+        estimated_delivery_time_ist = _format_ist_time(estimated_delivery_at)
 
     return {
         "order_id": order.id,
@@ -918,13 +960,14 @@ def _serialize_order(db: Session, order: Order, user: User | None = None) -> dic
         "delivery_address": order.delivery_address,
         "restaurant_id": restaurant.id if restaurant else None,
         "restaurant_name": restaurant.name if restaurant else None,
-        "created_at": order.created_at,
-        "updated_at": order.updated_at,
-        "accepted_at": order.accepted_at,
+        "created_at": created_ist,
+        "updated_at": updated_ist,
+        "accepted_at": accepted_ist,
         "prep_minutes": timing["prep_minutes"],
         "travel_minutes": timing["travel_minutes"],
         "estimated_delivery_minutes": total_eta_min,
         "estimated_delivery_at": estimated_delivery_at,
+        "estimated_delivery_time_ist": estimated_delivery_time_ist,
         "distance_km": timing["distance_km"],
         "eta_status": timing["eta_status"],
         "cancellable": order.status in CANCELLABLE_STATUSES,

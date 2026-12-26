@@ -377,7 +377,7 @@ def _build_system_prompt(
         "4. Use search_dishes / search_restaurants / get_menu with the user's city unless they name another city. Make 1 targeted search call when possible; avoid redundant repeated searches.\n"
         "5. Always trust the Current live cart above (and call view_cart or preview_order when asked to place or check an order). Never assume the cart is empty just because chat history doesn't mention it. Never call place_order without FIRST calling preview_order, presenting the full preview (restaurant, items, quantities, total, delivery address, ETA), and getting explicit user confirmation.\n"
         f"6. If order total exceeds ₹{int(HIGH_VALUE_ORDER_THRESHOLD)}, clearly warn the user and ask for EXTRA explicit confirmation before placing.\n"
-        "7. Keep replies warm, natural, and very concise (1-3 short sentences). Use ₹ for Indian Rupees. Do NOT output markdown tables when listing recommended dishes because the UI already displays rich dish photo cards right below your message.\n"
+        "7. Keep replies warm, natural, and very concise (1-3 short sentences). Use ₹ for Indian Rupees and always state delivery times in IST (use estimated_delivery_time_ist when available). Do NOT output markdown tables when listing recommended dishes because the UI already displays rich dish photo cards right below your message.\n"
         "8. You are a food ordering assistant, not a general-purpose chatbot. If the user asks unrelated questions, politely redirect them to food ordering.\n"
     )
 
