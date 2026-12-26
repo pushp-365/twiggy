@@ -2040,6 +2040,36 @@
   border-color: var(--twiggy-orange-dark);
 }
 
+/* Custom Twiggy Genie SVG Logo */
+.twiggy-logo-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  font-family: Manrope, sans-serif;
+  font-weight: 800;
+  color: var(--twiggy-dark);
+  line-height: 1;
+}
+
+.twiggy-logo-wrap.light {
+  color: #fff8ed;
+}
+
+.twiggy-logo-svg {
+  flex-shrink: 0;
+  border-radius: 11px;
+  box-shadow: 0 6px 14px rgba(249, 115, 22, 0.28);
+}
+
+.twiggy-logo-text {
+  font-size: 23px;
+  letter-spacing: -0.6px;
+}
+
+.twiggy-logo-dot {
+  color: var(--twiggy-orange);
+}
+
 .status {
   border-radius: 999px;
   padding: 4px 10px;

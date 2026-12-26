@@ -7,12 +7,12 @@ import {
   MapPin,
   Eye,
   EyeOff,
-  ChefHat,
   ArrowRight,
   LocateFixed,
   CheckCircle2,
   Loader2,
 } from "lucide-react";
+import TwiggyLogo from "./TwiggyLogo";
 import api, {
   API_BASE_URL,
   REMEMBER_KEY,
@@ -190,10 +190,7 @@ export default function Auth({ onLogin }) {
         <img src={HERO_IMAGE} alt="Fresh Indian feast" className="auth-hero-img" />
         <div className="auth-visual-overlay">
           <div className="auth-brand light">
-            <div className="auth-logo">
-              <ChefHat size={24} />
-            </div>
-            <span>twiggy<span>.</span></span>
+            <TwiggyLogo size={42} light />
           </div>
           <div className="auth-visual-copy">
             <span className="eyebrow light">AI-POWERED FOOD ORDERING</span>

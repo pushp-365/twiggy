@@ -5,12 +5,12 @@ import {
   MessageCircle,
   Clock,
   Settings,
-  Sparkles,
   LogOut,
   ShieldCheck,
   Info,
 } from "lucide-react";
 import { NavLink } from "react-router-dom";
+import TwiggyLogo from "./TwiggyLogo";
 
 const navigation = [
   { label: "Overview", icon: House, to: "/", end: true },
@@ -41,10 +41,7 @@ export default function Sidebar({ profile, onLogout }) {
   return (
     <aside className="sidebar">
       <div className="brand">
-        <div className="brand-icon">
-          <Sparkles size={20} />
-        </div>
-        <span>twiggy<span className="brand-accent">.</span></span>
+        <TwiggyLogo size={36} light />
       </div>
 
       {/* User profile pinned right at the top — always visible without scrolling */}
