@@ -736,7 +736,7 @@ export default function App() {
             onCartChange={setCart}
             onOrderPlaced={(order) => {
               flash(`Order #${order.order_id} placed! Live updates will appear in chat.`);
-              loadOrders();
+              Promise.all([loadCart(), loadOrders()]);
             }}
             onOrderUpdate={() => loadOrders()}
             onAddDish={addToCart}
@@ -798,7 +798,10 @@ export default function App() {
       <CartPanel
         cart={cart}
         isOpen={cartOpen}
-        onOpen={() => setCartOpen(true)}
+        onOpen={() => {
+          setCartOpen(true);
+          loadCart();
+        }}
         onClose={() => setCartOpen(false)}
         onUpdate={updateCart}
         onRemove={removeFromCart}
