@@ -17,6 +17,7 @@ def get_restaurants(
     min_rating: float | None = Query(default=None, ge=0, le=5),
     max_price: float | None = Query(default=None, gt=0),
     max_eta: int | None = Query(default=None, gt=0),
+    max_distance_km: float | None = Query(default=None, gt=0),
     is_open: bool = True,
     price_band: int | None = Query(default=None, ge=1, le=4),
     current_user: User = Depends(get_current_user),
@@ -31,6 +32,7 @@ def get_restaurants(
         min_rating=min_rating,
         max_price=max_price,
         max_eta=max_eta,
+        max_distance_km=max_distance_km,
         price_band=price_band,
         open_only=is_open,
     )

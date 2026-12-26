@@ -23,6 +23,8 @@ import OrdersView, {
 } from "./components/OrdersView";
 import SettingsView from "./components/SettingsView";
 import DeliveryMapPicker from "./components/DeliveryMapPicker";
+import ActivityView from "./components/ActivityView";
+import AboutView from "./components/AboutView";
 import {
   CUISINE_CARDS,
   HERO_IMAGE,
@@ -123,9 +125,23 @@ function DishCard({ dish, cuisine, onAdd, busy }) {
 function Filters({ filters, setFilters, profile }) {
   const update = (name, value) =>
     setFilters((previous) => ({ ...previous, [name]: value }));
-  const hasActive = Object.values(filters).some(Boolean);
+  const hasActive =
+    Boolean(filters.cuisine) ||
+    Boolean(filters.city) ||
+    Boolean(filters.min_rating) ||
+    Boolean(filters.max_price) ||
+    Boolean(filters.max_eta) ||
+    Boolean(filters.price_band) ||
+    !filters.nearbyOnly;
   return (
     <section className="filters" aria-label="Restaurant filters">
+      <select
+        value={filters.nearbyOnly ? "nearby" : "all"}
+        onChange={(e) => update("nearbyOnly", e.target.value === "nearby")}
+      >
+        <option value="nearby">Nearby (≤ 50 km)</option>
+        <option value="all">All cities</option>
+      </select>
       <select
         value={filters.cuisine}
         onChange={(e) => update("cuisine", e.target.value)}
@@ -140,7 +156,7 @@ function Filters({ filters, setFilters, profile }) {
       <input
         value={filters.city}
         onChange={(e) => update("city", e.target.value)}
-        placeholder={profile?.city || "City"}
+        placeholder={profile?.city || "Filter city"}
       />
       <select
         value={filters.min_rating}
@@ -181,6 +197,7 @@ function Filters({ filters, setFilters, profile }) {
               max_price: "",
               max_eta: "",
               price_band: "",
+              nearbyOnly: true,
             })
           }
         >
@@ -208,7 +225,9 @@ export default function App() {
     max_price: "",
     max_eta: "",
     price_band: "",
+    nearbyOnly: true,
   });
+  const [nearbyFallback, setNearbyFallback] = useState(false);
   const [notice, setNotice] = useState(null);
   const [loading, setLoading] = useState(false);
   const [ordersLoading, setOrdersLoading] = useState(false);
@@ -248,7 +267,9 @@ export default function App() {
   const loadRestaurants = useCallback(async () => {
     setLoading(true);
     try {
-      const params = {
+      const hasCoords = profile?.delivery_lat != null && profile?.delivery_lng != null;
+      const shouldFilterNearby = filters.nearbyOnly && !filters.city.trim();
+      const baseParams = {
         search: search || undefined,
         cuisine: filters.cuisine || undefined,
         city: filters.city || undefined,
@@ -258,14 +279,32 @@ export default function App() {
         price_band: filters.price_band || undefined,
         is_open: true,
       };
+
+      const params = shouldFilterNearby
+        ? hasCoords
+          ? { ...baseParams, max_distance_km: 50 }
+          : { ...baseParams, city: profile?.city || undefined }
+        : baseParams;
+
       const response = await api.get("/restaurants", { params });
-      setRestaurants(response.data);
+      let list = response.data || [];
+      let fallback = false;
+
+      // If no partner kitchens exist within 50 km, show the closest available kitchens (nearest-first).
+      if (shouldFilterNearby && list.length === 0) {
+        const fallbackResp = await api.get("/restaurants", { params: baseParams });
+        list = (fallbackResp.data || []).slice(0, 12);
+        fallback = list.length > 0;
+      }
+
+      setNearbyFallback(fallback);
+      setRestaurants(list);
     } catch (error) {
       flash(messageFor(error, "Could not load restaurants."), "error");
     } finally {
       setLoading(false);
     }
-  }, [search, filters, flash]);
+  }, [search, filters, profile?.delivery_lat, profile?.delivery_lng, profile?.city, flash]);
 
   useEffect(() => {
     if (!token) return;
@@ -602,13 +641,34 @@ export default function App() {
             <section className="restaurants-section">
               <div className="section-heading">
                 <div>
-                  <span className="eyebrow">POPULAR NEAR {profile?.city?.toUpperCase() || "YOU"}</span>
-                  <h2>Top open restaurants</h2>
+                  <span className="eyebrow">
+                    {nearbyFallback
+                      ? "CLOSEST AVAILABLE KITCHENS"
+                      : `NEAR ${profile?.city?.toUpperCase() || "YOU"}`}
+                  </span>
+                  <h2>
+                    {nearbyFallback ? "Nearest partner restaurants" : "Open restaurants near you"}
+                  </h2>
                 </div>
                 <Link className="view-all-link" to="/restaurants">
                   View all ({restaurants.length})
                 </Link>
               </div>
+              {nearbyFallback && restaurants[0] && (
+                <div className="nearby-fallback-banner">
+                  <MapPin size={15} />
+                  <span>
+                    No partner kitchens within 50 km of <strong>{profile?.city || "your location"}</strong>. Showing the closest kitchens starting in <strong>{restaurants[0].city}</strong>
+                    {restaurants[0].distance_km != null
+                      ? ` (~${Math.round(restaurants[0].distance_km)} km away)`
+                      : ""}
+                    .
+                  </span>
+                  <button type="button" onClick={() => setMapPickerOpen(true)}>
+                    Choose city on map
+                  </button>
+                </div>
+              )}
               {loading ? (
                 <p className="muted">Loading restaurants…</p>
               ) : (
@@ -632,12 +692,29 @@ export default function App() {
               <div>
                 <span className="eyebrow">DISCOVER</span>
                 <h2>
-                  {filters.cuisine ? `${filters.cuisine} kitchens` : "All open restaurants"}
+                  {filters.cuisine
+                    ? `${filters.cuisine} kitchens`
+                    : filters.nearbyOnly && !filters.city
+                      ? nearbyFallback
+                        ? "Nearest partner kitchens"
+                        : `Restaurants near ${profile?.city || "you"}`
+                      : "All open restaurants"}
                 </h2>
               </div>
               <span className="restaurant-count">{restaurants.length} matches</span>
             </div>
             <Filters filters={filters} setFilters={setFilters} profile={profile} />
+            {nearbyFallback && restaurants[0] && (
+              <div className="nearby-fallback-banner">
+                <MapPin size={15} />
+                <span>
+                  No partner kitchens within 50 km of <strong>{profile?.city || "your location"}</strong>. Showing the 12 closest kitchens starting in <strong>{restaurants[0].city}</strong>.
+                </span>
+                <button type="button" onClick={() => setMapPickerOpen(true)}>
+                  Choose city on map
+                </button>
+              </div>
+            )}
             {loading ? (
               <p className="muted">Loading restaurants…</p>
             ) : restaurants.length ? (
@@ -758,16 +835,12 @@ export default function App() {
         )}
 
         {page === "activity" && (
-          <OrdersView
-            heading="Recent activity"
-            orders={orders.slice(0, 5)}
+          <ActivityView
+            orders={orders}
+            cart={cart}
+            profile={profile}
             loading={ordersLoading}
             onRefresh={loadOrders}
-            onCancel={cancelOrder}
-            onClearHistory={clearOrderHistory}
-            onDeleteOrder={deletePastOrder}
-            clearingHistory={clearingHistory}
-            cancellingId={cancellingId}
           />
         )}
 
@@ -781,7 +854,9 @@ export default function App() {
           />
         )}
 
-        {!["overview", "restaurants", "genie", "orders", "activity", "settings"].includes(page) && (
+        {page === "about" && <AboutView />}
+
+        {!["overview", "restaurants", "genie", "orders", "activity", "settings", "about"].includes(page) && (
           <div className="empty-state">
             <h3>Page not found</h3>
             <Link className="primary-link" to="/">Return home</Link>

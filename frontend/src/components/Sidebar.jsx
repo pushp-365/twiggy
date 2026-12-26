@@ -8,6 +8,7 @@ import {
   Sparkles,
   LogOut,
   ShieldCheck,
+  Info,
 } from "lucide-react";
 import { NavLink } from "react-router-dom";
 
@@ -18,6 +19,7 @@ const navigation = [
   { label: "My Orders", icon: ShoppingBag, to: "/orders" },
   { label: "Recent activity", icon: Clock, to: "/activity" },
   { label: "Settings", icon: Settings, to: "/settings" },
+  { label: "About", icon: Info, to: "/about" },
 ];
 
 const DIET_LABELS = {

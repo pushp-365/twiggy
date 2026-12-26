@@ -225,6 +225,7 @@ def search_restaurants_service(
     min_rating: float | None = None,
     max_price: float | None = None,
     max_eta: int | None = None,
+    max_distance_km: float | None = None,
     price_band: int | None = None,
     open_only: bool = True,
     limit: int = 120,
@@ -274,6 +275,9 @@ def search_restaurants_service(
     results: list[dict] = []
     for restaurant, minimum_price, maximum_price, min_prep_minutes, safe_dish_count in rows:
         eta = _eta_for_user(int(min_prep_minutes or 20), restaurant, user)
+        if max_distance_km is not None and eta["distance_km"] is not None:
+            if eta["distance_km"] > max_distance_km:
+                continue
         if max_eta is not None:
             if eta["estimated_delivery_minutes"] is None:
                 # Fall back to prep time comparison if coordinates aren't available
@@ -302,10 +306,12 @@ def search_restaurants_service(
             # Description preserved as untrusted catalog data only.
             "description": restaurant.description,
         })
-        if len(results) >= limit:
-            break
 
-    return results
+    # Sort nearest-first when user coordinates are available, breaking ties by rating.
+    if getattr(user, "delivery_lat", None) is not None and getattr(user, "delivery_lng", None) is not None:
+        results.sort(key=lambda r: (r["distance_km"] if r["distance_km"] is not None else 1e9, -(r["rating"] or 0)))
+
+    return results[:limit]
 
 
 def get_menu_service(
